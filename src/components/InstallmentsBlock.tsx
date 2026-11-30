@@ -37,7 +37,13 @@ export function InstallmentsBlock({
   const money = (n: number) => (hidden ? HIDDEN_MONEY : brl(n))
   const purchases = useMemo(() => purchasesInMonth(state, month, today), [state, month, today])
   const lastEnd = purchases.reduce((max, p) => (p.endDate > max ? p.endDate : max), '')
-  const steps = useMemo(() => (lastEnd ? monthlySteps(state, month, monthKey(lastEnd)) : []), [state, month, lastEnd])
+  // O gráfico começa num mês fixo ("âncora"): clicar num mês à frente não esconde os anteriores,
+  // e dá para voltar por ele mesmo. A âncora só muda quando o mês escolhido sai do intervalo.
+  const [anchor, setAnchor] = useState(month)
+  const anchorEnd = useMemo(() => purchasesInMonth(state, anchor, today).reduce((max, p) => (p.endDate > max ? p.endDate : max), ''), [state, anchor, today])
+  if (anchor !== month && (month < anchor || !anchorEnd || month > monthKey(anchorEnd))) setAnchor(month)
+  const until = [anchorEnd, lastEnd].filter(Boolean).map(monthKey).sort().pop() ?? ''
+  const steps = useMemo(() => (until ? monthlySteps(state, anchor, until) : []), [state, anchor, until])
 
   if (purchases.length === 0) return null
   const monthTotal = purchases.reduce((s, p) => s + p.current.amount, 0)

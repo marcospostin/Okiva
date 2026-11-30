@@ -275,7 +275,7 @@ export default function Home() {
             </nav>
             {plusHint && !plus && (
               <PlusHint
-                label="Fatura"
+                label="Importar"
                 pitch={PLUS_PITCH.invoice}
                 view="invoice"
                 arrow="top"
@@ -356,8 +356,8 @@ export default function Home() {
                       <span className={cx('font-inter-m text-[13px] font-medium', available >= 0 ? 'text-esk-lime' : 'text-esk-lilac')}>
                         {available >= 0 ? `${privateMoney(brlShort(available), hidden)} ainda ${isFuture ? 'livres' : 'disponíveis'}` : `${privateMoney(brlShort(-available), hidden)} acima do teto`}
                       </span>
-                      <span className="font-inter text-[11px] text-esk-muted">
-                        <span className="font-inter-m font-medium text-white">{budgetUsed}%</span> de {privateMoney(brlShort(state.budget.total), hidden)}
+                      <span className="font-inter text-[12px] text-esk-muted">
+                        <span className="font-inter-sb text-[16px] font-semibold tracking-[-0.3px] text-white">{budgetUsed}%</span> de {privateMoney(brlShort(state.budget.total), hidden)}
                       </span>
                     </span>
                   </button>
@@ -420,8 +420,15 @@ export default function Home() {
                         </span>
                       </span>
                       <span className="mt-auto flex w-full flex-col gap-[6px]">
-                        <span className="font-inter text-[9px] leading-[1.3] text-esk-ink-2 lg:text-[10px]">
-                          {c.cap !== undefined ? `${pct(c.amount, c.cap)}% do teto` : 'Sem teto'}
+                        <span className="flex items-baseline gap-1 font-inter text-[10px] leading-[1.2] text-esk-ink-2 lg:text-[11px]">
+                          {c.cap !== undefined ? (
+                            <>
+                              <span className="font-inter-sb text-[15px] font-semibold tracking-[-0.3px] text-esk-ink lg:text-[16px]">{pct(c.amount, c.cap)}%</span>
+                              do teto
+                            </>
+                          ) : (
+                            'Sem teto'
+                          )}
                         </span>
                         {used !== null && (
                           <span aria-hidden className="block h-[5px] w-full overflow-hidden rounded-[3px] bg-esk-ink/15">
@@ -599,9 +606,17 @@ export default function Home() {
                   {txs.map((t, i) => {
                     const k = kindOf(t)
                     const ahead = t.date > todayKey
+                    // Separadas por data: um título a cada dia novo ("Hoje", "Ontem", "23 nov"...)
+                    const newDay = i === 0 || txs[i - 1].date !== t.date
                     return (
                     <li key={t.id} className={cx('animate-rise', ahead && 'opacity-60')} style={{ animationDelay: `${Math.min(i, 8) * 30}ms` }}>
-                      {i > 0 && <div className="h-px bg-esk-border" />}
+                      {newDay ? (
+                        <p className={cx('font-inter-m text-[13px] font-medium text-esk-muted', i === 0 ? 'pb-1' : 'pt-5 pb-1')}>
+                          {ahead ? `Previsto · ${dayLabel(t.date)}` : dayLabel(t.date)}
+                        </p>
+                      ) : (
+                        <div className="h-px bg-esk-border" />
+                      )}
                       <button
                         type="button"
                         onClick={() => openSheet({ type: 'tx', id: t.id })}
@@ -647,7 +662,6 @@ export default function Home() {
                                 ? privateIncome(t.amount, hidden)
                                 : privateExpense(t.amount, hidden)}
                           </span>
-                          <span className="font-inter text-[10px] text-esk-muted md:text-[11px]">{ahead ? `prevista ${dayLabel(t.date)}` : dayLabel(t.date)}</span>
                         </span>
                       </button>
                     </li>

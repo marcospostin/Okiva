@@ -56,12 +56,13 @@ export function PlusHint({
     if (sheet) close.current()
   }, [sheet])
 
+  // Quem passa "absolute" (barra lateral) não pode receber "relative": o aviso entraria no fluxo e abriria um espaço vazio
   return (
     <div
       ref={box}
       role="dialog"
       aria-label={`${label}: disponível no Okiva Plus`}
-      className={cx('relative animate-toast-in rounded-[22px] bg-esk-surface p-4 shadow-[0_12px_40px_rgba(0,0,0,0.55)] ring-1 ring-esk-track', className)}
+      className={cx(!(className ?? '').split(' ').includes('absolute') && 'relative', 'animate-toast-in rounded-[22px] bg-esk-surface p-4 shadow-[0_12px_40px_rgba(0,0,0,0.55)] ring-1 ring-esk-track', className)}
     >
       <p className="flex items-center gap-[6px] font-mono text-[11px] font-medium tracking-[1.1px] text-esk-lilac uppercase">
         <Lock size={12} strokeWidth={2} aria-hidden />
