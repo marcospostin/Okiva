@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { Bell, Bug, Camera, CircleHelp, Download, EyeOff, FileText, KeyRound, LogOut, RotateCcw, ScrollText, ShieldCheck, Sparkles, Star, Target, Wallet } from 'lucide-react'
-import { Avatar, Page, PrimaryButton, ScreenHeader, Spinner, Switch } from '../components/ui'
+import { Bell, Bug, Camera, ChevronDown, CircleHelp, Download, EyeOff, FileText, KeyRound, LogOut, RotateCcw, ScrollText, ShieldCheck, Sparkles, Star, Target, Wallet } from 'lucide-react'
+import { Avatar, cx, Page, PrimaryButton, ScreenHeader, Spinner, Switch } from '../components/ui'
 import { OptionGroup, OptionRow } from '../sheets/SettingsSheets'
 import { readAvatar } from '../lib/image'
 import { today } from '../data/mock'
@@ -26,6 +26,7 @@ function IncomeSection() {
   const { state, dispatch } = useStore()
   const { openSheet } = useUI()
   const { run, pending } = useMutation()
+  const [more, setMore] = useState(false)
   const value = state.budget.income ?? 0
   const on = activeIncome(state.budget) > 0
   const money = (n: number) => privateMoney(brlShort(n), state.hideBalance)
@@ -79,14 +80,26 @@ function IncomeSection() {
           onClick={() => openSheet({ type: 'budget' })}
         />
       )}
-      <div className="border-t border-esk-border py-4">
-        <p className="font-sat text-[13px] font-medium text-esk-muted">{on ? 'Com a renda ligada' : value > 0 ? 'Com a renda desligada' : 'Para que serve'}</p>
-        <ul className="flex list-disc flex-col gap-1 pt-2 pl-4 font-sat text-[13px] leading-[1.45] text-esk-muted marker:text-esk-subtle">
-          {effects.map((t) => (
-            <li key={t}>{t}</li>
-          ))}
-          <li>Não muda seu saldo nem cria uma receita.</li>
-        </ul>
+      <div className="border-t border-esk-border">
+        <button
+          type="button"
+          aria-expanded={more}
+          aria-controls="income-more"
+          onClick={() => setMore(!more)}
+          className="flex w-full items-center justify-between gap-3 py-4 text-left font-sat text-[14px] font-medium text-esk-lime-soft hover:underline"
+        >
+          Saiba mais
+          <ChevronDown size={16} className={cx('shrink-0 transition-transform', more && 'rotate-180')} aria-hidden />
+        </button>
+        <div id="income-more" hidden={!more} className="pb-4">
+          <p className="font-sat text-[13px] font-medium text-esk-muted">{on ? 'Com a renda ligada' : value > 0 ? 'Com a renda desligada' : 'Para que serve'}</p>
+          <ul className="flex list-disc flex-col gap-1 pt-2 pl-4 font-sat text-[13px] leading-[1.45] text-esk-muted marker:text-esk-subtle">
+            {effects.map((t) => (
+              <li key={t}>{t}</li>
+            ))}
+            <li>Não muda seu saldo nem cria uma receita.</li>
+          </ul>
+        </div>
       </div>
     </Section>
   )
