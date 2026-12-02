@@ -9,8 +9,10 @@ import { Chip, cx, Field, inputClass, MoneyInput, PrimaryButton, Sheet } from '.
 import { movementAmount } from '../../lib/movements'
 import { brl, brlShort, isValidDate, longDate, MIN_DATE, monthKey, privateExpense, privateIncome, privateMoney } from '../../lib/format'
 import { futureCardInstallments, INCOME_SOURCES, incomeLabel, installmentGroup, isIncomeSource, kindOf, splitInstallments } from '../../lib/ledger'
-import { accountLabel, accountName, cardLabel, cardShort, capWarning, methodLabel, ruleFor, todayISO, useStore } from '../../state/store'
+import { accountLabel, accountName, cardLabel, cardShort, capWarning, monthSpent, methodLabel, ruleFor, todayISO, useStore } from '../../state/store'
 import { installmentsApi, recurrencesApi, transactionsApi } from '../../services/finance'
+import { spendAlert } from '../../lib/income'
+import { Notice } from '../host/income'
 import { useMutation } from '../../state/useMutation'
 import { useUI } from '../../state/ui'
 import type { CategoryId, PaymentMethod, Transaction } from '../../types'
@@ -66,6 +68,13 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
   const warnAmount = parcelado ? (parts[0] ?? 0) : amount
   const exceptIds = existing ? (existing.installment ? group.map((t) => t.id) : [existing.id]) : []
   const warning = !isIncome && !recurring && date && category !== null ? capWarning(state, category, monthKey(date), warnAmount, exceptIds) : null
+  // Teto do mês e renda (só com a renda ligada): avisa, nunca bloqueia
+  const overspend = !isIncome && !recurring && date && amount > 0 ? spendAlert(state.budget, monthSpent(state, monthKey(date), exceptIds) + warnAmount) : null
+  const overText = overspend
+    ? overspend.level === 'income'
+      ? `Você gasta ${privateMoney(brlShort(overspend.over), hidden)} a mais do que ganha em ${monthOf(date)}`
+      : `Você passa ${privateMoney(brlShort(overspend.over), hidden)} do teto do mês de ${monthOf(date)}`
+    : undefined
   const catLabel = category !== null ? categoryMeta(state, category).label : 'Gasto'
   const categoryError =
     tries && !isIncome
@@ -85,7 +94,7 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
     const label = name.trim() || (isIncome ? incomeLabel(source) : catLabel)
     const txMethod: PaymentMethod = isIncome ? { type: 'pix' } : keyToMethod(method)
     const account = isIncome || !onCard ? accountId || undefined : undefined
-    const warnText = warning ? `${catLabel} chegou a ${warning.percent}% do teto de ${monthOf(date)}` : undefined
+    const warnText = overText ?? (warning ? `${catLabel} chegou a ${warning.percent}% do teto de ${monthOf(date)}` : undefined)
 
     // Recorrente: cria a regra; o banco gera o lançamento quando a data chega
     if (recurring && canRecur) {
@@ -321,6 +330,8 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
             Com este gasto, {catLabel} fica em {warning.percent}% do teto de {monthOf(date)} ({privateMoney(brlShort(warning.after), hidden)} de {privateMoney(brlShort(warning.cap), hidden)}).
           </p>
         )}
+
+        {overText && <Notice strong={overspend?.level === 'income'}>Com este gasto: {overText.charAt(0).toLowerCase() + overText.slice(1)}.</Notice>}
 
         <PrimaryButton type="submit" className="mt-1" loading={pending === 'save'}>
           {existing ? 'Salvar alterações' : recurring ? 'Salvar recorrência' : 'Salvar'}

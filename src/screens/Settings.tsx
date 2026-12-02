@@ -1,17 +1,18 @@
 import { useRef, useState } from 'react'
-import { Bell, Bug, Camera, CircleHelp, Download, EyeOff, FileText, KeyRound, LogOut, RotateCcw, ScrollText, Sparkles, Star } from 'lucide-react'
+import { Bell, Bug, Camera, CircleHelp, Download, EyeOff, FileText, KeyRound, LogOut, RotateCcw, ScrollText, ShieldCheck, Sparkles, Star, Target, Wallet } from 'lucide-react'
 import { Avatar, Page, PrimaryButton, ScreenHeader, Spinner, Switch } from '../components/ui'
 import { OptionGroup, OptionRow } from '../sheets/SettingsSheets'
 import { readAvatar } from '../lib/image'
-import { toISO } from '../lib/format'
 import { today } from '../data/mock'
-import { accountApi } from '../services/finance'
+import { accountApi, budgetApi } from '../services/finance'
 import { setDemoAvatar, signOut, updateAccount } from '../services/auth'
 import { setToken, USE_SUPABASE } from '../services/http'
 import { APP_VERSION } from '../services/settings'
 import { useStore } from '../state/store'
 import { useMutation } from '../state/useMutation'
 import { useUI } from '../state/ui'
+import { brlShort, privateMoney, toISO } from '../lib/format'
+import { activeIncome } from '../lib/income'
 
 const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <section className="flex flex-col gap-2">
@@ -19,6 +20,77 @@ const Section = ({ title, children }: { title: string; children: React.ReactNode
     <OptionGroup>{children}</OptionGroup>
   </section>
 )
+
+/** Renda mensal: valor, liga/desliga, teto do mês e o que cada opção muda. */
+function IncomeSection() {
+  const { state, dispatch } = useStore()
+  const { openSheet } = useUI()
+  const { run, pending } = useMutation()
+  const value = state.budget.income ?? 0
+  const on = activeIncome(state.budget) > 0
+  const money = (n: number) => privateMoney(brlShort(n), state.hideBalance)
+
+  function toggle(enabled: boolean) {
+    // Ainda sem valor: pede a renda primeiro
+    if (value <= 0) return openSheet({ type: 'income' })
+    if (pending) return
+    run(
+      'toggle',
+      () => budgetApi.setIncome(value, enabled),
+      (r) => dispatch({ type: 'setIncome', value: r.income, enabled: r.enabled }),
+      enabled ? 'Renda mensal ligada' : 'Renda mensal desligada. O valor fica guardado.',
+    )
+  }
+
+  const effects = on
+    ? ['Seu teto do mês não passa da renda.', 'A soma dos tetos por categoria não passa do teto do mês.', 'Ao gastar mais do que o teto ou a renda, o app avisa, sem bloquear.', 'Se algo passar do limite, o app avisa, mas não muda seus tetos.']
+    : value > 0
+      ? ['Seus tetos ficam livres, sem limite.', 'Nenhum aviso de renda ou de teto do mês.', 'O valor fica guardado para quando você quiser religar.']
+      : ['Informe quanto você recebe por mês para planejar seus tetos.', 'É opcional. Sem ela, o Okiva funciona normalmente.']
+
+  return (
+    <Section title="Renda mensal">
+      <OptionRow
+        first
+        icon={<Wallet size={17} />}
+        label={value > 0 ? 'Sua renda' : 'Definir renda mensal'}
+        hint={value > 0 ? 'Toque para mudar o valor' : 'Ex.: salário R$ 3.500 + renda extra R$ 500 = R$ 4.000'}
+        value={value > 0 ? <span className={on ? 'text-white' : 'text-esk-subtle'}>{money(value)}</span> : undefined}
+        onClick={() => openSheet({ type: 'income' })}
+      />
+      {value > 0 && (
+        <div className="flex items-center gap-3 border-t border-esk-border py-4">
+          <span className="grid size-[34px] shrink-0 place-items-center rounded-full bg-esk-row text-esk-text-2">
+            <ShieldCheck size={17} />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="font-sat text-[15px] text-white">Usar a renda nos tetos</span>
+            <span className="font-sat text-[12px] text-esk-subtle">{on ? 'Ligada: limites e avisos ativos' : 'Desligada: sem limites nem avisos'}</span>
+          </span>
+          <Switch label="Usar a renda nos tetos" checked={on} onChange={toggle} />
+        </div>
+      )}
+      {value > 0 && (
+        <OptionRow
+          icon={<Target size={17} />}
+          label="Teto do mês"
+          hint={on ? 'Quanto da renda você quer gastar' : 'Quanto você quer gastar no mês'}
+          value={<span className={state.budget.total > 0 ? 'text-white' : 'text-esk-muted'}>{state.budget.total > 0 ? money(state.budget.total) : 'Definir'}</span>}
+          onClick={() => openSheet({ type: 'budget' })}
+        />
+      )}
+      <div className="border-t border-esk-border py-4">
+        <p className="font-sat text-[13px] font-medium text-esk-muted">{on ? 'Com a renda ligada' : value > 0 ? 'Com a renda desligada' : 'Para que serve'}</p>
+        <ul className="flex list-disc flex-col gap-1 pt-2 pl-4 font-sat text-[13px] leading-[1.45] text-esk-muted marker:text-esk-subtle">
+          {effects.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+          <li>Não muda seu saldo nem cria uma receita.</li>
+        </ul>
+      </div>
+    </Section>
+  )
+}
 
 export default function Settings() {
   const { state, dispatch } = useStore()
@@ -146,6 +218,8 @@ export default function Settings() {
               onClick={() => openSheet({ type: 'plan' })}
             />
           </Section>
+
+          <IncomeSection />
 
           <Section title="Preferências">
             <div className="flex items-center gap-3 py-4">

@@ -413,6 +413,8 @@ export type Database = {
           featured_goal_id: string | null
           hide_balance: boolean
           id: string
+          income_enabled: boolean
+          monthly_income: number
           name: string
           notification_prefs: Json
           stage: number
@@ -427,6 +429,8 @@ export type Database = {
           featured_goal_id?: string | null
           hide_balance?: boolean
           id: string
+          income_enabled?: boolean
+          monthly_income?: number
           name: string
           notification_prefs?: Json
           stage?: number
@@ -441,6 +445,8 @@ export type Database = {
           featured_goal_id?: string | null
           hide_balance?: boolean
           id?: string
+          income_enabled?: boolean
+          monthly_income?: number
           name?: string
           notification_prefs?: Json
           stage?: number

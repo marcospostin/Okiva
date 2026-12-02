@@ -47,6 +47,7 @@ type Action =
   | { type: 'feature'; goalId: string }
   | { type: 'setCap'; category: CategoryId; value: number }
   | { type: 'setBudgetTotal'; value: number }
+  | { type: 'setIncome'; value: number; enabled: boolean }
   /** Adds (or updates) a category the person created */
   | { type: 'addCategory'; category: CustomCategory }
   /** Moves expenses into another category (a suggestion built from their names) */
@@ -313,6 +314,8 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, budget: { ...state.budget, caps: { ...state.budget.caps, [action.category]: action.value } } }
     case 'setBudgetTotal':
       return { ...state, budget: { ...state.budget, total: action.value } }
+    case 'setIncome':
+      return { ...state, budget: { ...state.budget, income: action.value, incomeEnabled: action.enabled } }
     case 'addCategory': {
       const c = action.category
       const exists = state.customCategories.some((x) => x.id === c.id)
@@ -333,7 +336,7 @@ function reducer(state: AppState, action: Action): AppState {
 const LOGGED_OUT: AppState = { ...initialState, user: null }
 
 /** A brand-new account: nothing typed yet, so every screen shows its empty state. */
-export function emptyState(user: User, balance: number): AppState {
+export function emptyState(user: User, balance: number, income = 0): AppState {
   return {
     ...initialState,
     user,
@@ -345,7 +348,7 @@ export function emptyState(user: User, balance: number): AppState {
     cardOrder: [],
     goals: [],
     featuredGoalId: '',
-    budget: { total: 0, caps: {} },
+    budget: { total: 0, caps: {}, income, incomeEnabled: income > 0 },
     customCategories: SUGGESTED_CATEGORIES,
     categoriesSeeded: true,
     categoryRules: [],
@@ -382,11 +385,11 @@ function parseState(raw: string): AppState {
 }
 
 /** Data for a signed-in account: saved data, demo examples, or an empty start. */
-export function accountState(user: User, opts: { balance?: number } = {}): AppState {
+export function accountState(user: User, opts: { balance?: number; income?: number } = {}): AppState {
   const raw = localStorage.getItem(dataKey(user.email))
   if (raw) return { ...parseState(raw), user }
   if (user.email === DEMO_USER.email) return processDueLocal({ ...initialState, user }, todayISO())
-  return emptyState(user, opts.balance ?? 0)
+  return emptyState(user, opts.balance ?? 0, opts.income ?? 0)
 }
 
 function migrateLegacy() {
@@ -612,6 +615,11 @@ export function spentIn(state: AppState, category: CategoryId, key: string, exce
       .filter((t) => isExpense(t) && t.category === category && monthKey(t.date) === key && !exceptIds.includes(t.id))
       .reduce((s, t) => s + t.amount, 0),
   )
+}
+
+/** Gasto total do mês: com teto, sem teto e sem categoria. */
+export function monthSpent(state: AppState, key: string, exceptIds: string[] = []) {
+  return round2(state.transactions.filter((t) => isExpense(t) && monthKey(t.date) === key && !exceptIds.includes(t.id)).reduce((s, t) => s + t.amount, 0))
 }
 
 /**

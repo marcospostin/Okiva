@@ -211,6 +211,10 @@ const goalsRest = {
 /* ------------------------------------------------------------- orçamento */
 
 const budgetRest = {
+  /** PUT /api/budget/income — renda mensal de referência { income, enabled } */
+  setIncome: (income: number, enabled: boolean): Promise<{ income: number; enabled: boolean }> =>
+    USE_MOCK ? mock({ income, enabled }) : request('PUT', '/api/budget/income', { income, enabled }),
+
   /** PUT /api/budget — teto do mês */
   setTotal: (total: number): Promise<Pick<Budget, 'total'>> =>
     USE_MOCK ? mock({ total }) : request('PUT', '/api/budget', { total }),

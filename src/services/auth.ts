@@ -79,7 +79,7 @@ async function supabaseSignIn(input: { email: string; password: string; remember
   return { user: state.user!, state }
 }
 
-async function supabaseSignUp(input: { name: string; email: string; password: string; avatar?: string; balance: number; remember: boolean }): Promise<AuthResult> {
+async function supabaseSignUp(input: { name: string; email: string; password: string; avatar?: string; balance: number; income: number; remember: boolean }): Promise<AuthResult> {
   setRemember(input.remember)
   const email = normalize(input.email)
   const { data, error } = await sb().auth.signUp({
@@ -87,7 +87,11 @@ async function supabaseSignUp(input: { name: string; email: string; password: st
     password: input.password,
     options: {
       // O trigger do banco cria o profile com nome e saldo inicial (funciona com ou sem confirmação de e-mail)
-      data: { name: input.name.trim() || nameFromEmail(email), balance: input.balance !== 0 ? input.balance.toFixed(2) : undefined },
+      data: {
+        name: input.name.trim() || nameFromEmail(email),
+        balance: input.balance !== 0 ? input.balance.toFixed(2) : undefined,
+        income: input.income > 0 ? input.income.toFixed(2) : undefined,
+      },
       emailRedirectTo: window.location.origin,
     },
   })
@@ -325,8 +329,8 @@ export async function signIn(input: { email: string; password?: string; remember
   return { user: await localSignIn(input) }
 }
 
-export async function signUp(input: { name: string; email: string; password?: string; avatar?: string; balance?: number; remember: boolean }): Promise<AuthResult> {
-  if (USE_SUPABASE) return supabaseSignUp({ ...input, password: input.password ?? '', balance: input.balance ?? 0 })
+export async function signUp(input: { name: string; email: string; password?: string; avatar?: string; balance?: number; income?: number; remember: boolean }): Promise<AuthResult> {
+  if (USE_SUPABASE) return supabaseSignUp({ ...input, password: input.password ?? '', balance: input.balance ?? 0, income: input.income ?? 0 })
   return { user: await localSignUp(input) }
 }
 

@@ -1,11 +1,14 @@
-import { ArrowUpRight, Bell, BellOff, ChevronRight, Plus } from 'lucide-react'
-import { useMemo } from 'react'
+import { ArrowUpRight, Bell, BellOff, BellRing, ChevronRight, Plus, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { categoryMeta } from '../data/categories'
 import { Asset, GoalIcon } from '../components/icons'
 import { ActionRow, CountUp, cx, EmptyState, FeatureCard, Kicker, PrimaryButton, ListPanel, ListRow, Page, ProgressBar, RoundButton, Ring, ScreenHeader, SectionHeader } from '../components/ui'
 import { brl, brlShort, deadlineLabel, pct, privateMoney } from '../lib/format'
 import { getInsight } from '../services/ai'
 import { capAlert, currentMonth, daysLeftInMonth, goalPace, monthSummary, useStore } from '../state/store'
+import { activeIncome, capsLeft, capsLimit, capsSum, planExcess, spendAlert } from '../lib/income'
+import { round2 } from '../lib/ledger'
+import { Notice } from '../sheets/host/income'
 import { useUI } from '../state/ui'
 import type { CategoryId, Goal } from '../types'
 
@@ -15,6 +18,23 @@ function paceText(goal: Goal, hidden: boolean) {
   if (monthsLeft === null) return 'Faça seu primeiro depósito para calcularmos sua média mensal e a previsão da meta.'
   const avg = privateMoney(brl(average), hidden)
   return `Média de ${avg}/mês. Nesse ritmo, você atinge sua meta em ${monthsLeft} ${monthsLeft === 1 ? 'mês' : 'meses'}.`
+}
+
+/** Preferência deste navegador (convite dispensado). Sem storage, o convite só volta a aparecer. */
+function readFlag(key: string) {
+  try {
+    return localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeFlag(key: string) {
+  try {
+    localStorage.setItem(key, '1')
+  } catch {
+    /* sem storage */
+  }
 }
 
 export default function Goals() {
@@ -30,6 +50,13 @@ export default function Goals() {
   const insight = state.stage === 2 && state.transactions.length > 0 ? getInsight(state) : null
   const hasBudget = state.budget.total > 0
   const hidden = state.hideBalance
+  const income = activeIncome(state.budget)
+  const overspend = spendAlert(state.budget, summary.total)
+  const excess = planExcess(state.budget)
+  const limit = capsLimit(state.budget)
+  const distributable = capsLeft(state.budget)
+  const inviteKey = `okiva:renda-convite:${state.user?.demo ? 'demo' : 'conta'}`
+  const [inviteHidden, setInviteHidden] = useState(() => readFlag(inviteKey))
 
   return (
     <div className="min-h-[calc(100dvh-var(--tabbar-space,0px))] bg-esk-bg-2">
@@ -58,13 +85,19 @@ export default function Goals() {
               <div>
                 <p className="font-sat text-[15px] font-medium text-esk-muted">{left >= 0 ? 'Ainda pode gastar' : 'Acima do teto'}</p>
                 <p className="flex flex-wrap items-baseline gap-x-2 pt-[6px]">
-                  <span className={cx('font-sat text-[38px] leading-[38px] font-medium tracking-[-1.71px]', left >= 0 ? 'text-esk-lime' : 'text-white')}>
+                  <span className={cx('font-sat text-[38px] leading-[38px] font-medium tracking-[-1.71px]', left >= 0 ? 'text-esk-lime' : overspend ? (overspend.level === 'income' ? 'text-esk-negative' : 'text-esk-warning') : 'text-white')}>
                     {privateMoney(brlShort(Math.abs(left)), hidden)}
                   </span>
                   <span className="font-sat text-[15px] text-esk-muted">de {privateMoney(brlShort(state.budget.total), hidden)}</span>
                 </p>
               </div>
               <ProgressBar value={pct(summary.total, state.budget.total)} />
+              {income > 0 && state.budget.total <= income && (
+                <p className="font-sat text-[13px] leading-[1.4] text-esk-muted">
+                  Renda {privateMoney(brlShort(income), hidden)} · Teto {privateMoney(brlShort(state.budget.total), hidden)}
+                  {income > state.budget.total && !overspend && ` · Sobram ${privateMoney(brlShort(round2(income - state.budget.total)), hidden)} para guardar`}
+                </p>
+              )}
               </>
               ) : (
                 <div>
@@ -76,13 +109,68 @@ export default function Goals() {
               )}
             </button>
 
+            {/* Renda mensal: definir, editar ou desligar */}
+            {(state.budget.income ?? 0) > 0 ? (
+              <button
+                type="button"
+                onClick={() => openSheet({ type: 'income' })}
+                className="flex items-center justify-between gap-3 rounded-[22px] bg-esk-elevated px-5 py-4 text-left transition hover:bg-esk-hover"
+              >
+                <span className="flex min-w-0 flex-col">
+                  <span className="font-sat text-[15px] font-medium text-white">Renda mensal</span>
+                  <span className="font-sat text-[12px] text-esk-subtle">{income ? 'Editar ou desligar' : 'Desligada · toque para religar'}</span>
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className={cx('font-sat text-[15px] font-medium whitespace-nowrap', income ? 'text-white' : 'text-esk-subtle')}>{privateMoney(brlShort(state.budget.income ?? 0), hidden)}</span>
+                  <ChevronRight size={16} className="shrink-0 text-esk-subtle" aria-hidden />
+                </span>
+              </button>
+            ) : (
+              !inviteHidden && (
+                <div className="flex items-center gap-2 rounded-[22px] border border-dashed border-esk-track py-2 pr-2 pl-5">
+                  <button type="button" onClick={() => openSheet({ type: 'income' })} className="flex min-w-0 flex-1 flex-col py-2 text-left">
+                    <span className="font-sat text-[15px] font-medium text-white">Definir renda mensal</span>
+                    <span className="font-sat text-[12px] text-esk-subtle">Para seus tetos caberem no que você ganha</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dispensar convite da renda mensal"
+                    onClick={() => {
+                      writeFlag(inviteKey)
+                      setInviteHidden(true)
+                    }}
+                    className="grid size-[40px] shrink-0 place-items-center rounded-full text-esk-subtle transition hover:bg-white/[0.08] hover:text-white"
+                  >
+                    <X size={16} aria-hidden />
+                  </button>
+                </div>
+              )
+            )}
+
+            {overspend && (
+              <Notice strong={overspend.level === 'income'}>
+                {overspend.level === 'income'
+                  ? `Você gastou ${privateMoney(brlShort(overspend.over), hidden)} a mais do que ganha este mês.`
+                  : `Você passou ${privateMoney(brlShort(overspend.over), hidden)} do teto do mês.`}
+              </Notice>
+            )}
+            {excess.total > 0 && <Notice>Seu teto do mês está {privateMoney(brlShort(excess.total), hidden)} acima da renda. Toque nele para ajustar.</Notice>}
+            {excess.caps > 0 && <Notice>Seus tetos por categoria passam do limite em {privateMoney(brlShort(excess.caps), hidden)}. Toque neles para ajustar.</Notice>}
+            {limit !== null && distributable !== null && distributable >= 0 && caps.length > 0 && (
+              <p className="px-1 font-sat text-[13px] leading-[1.4] text-esk-muted">
+                {privateMoney(brlShort(capsSum(state.budget)), hidden)} de {privateMoney(brlShort(limit), hidden)} distribuídos em tetos.{' '}
+                {distributable > 0 ? `Ainda dá para distribuir ${privateMoney(brlShort(distributable), hidden)}.` : 'Tudo distribuído.'}
+              </p>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               {caps.map(([cat, cap]) => {
                 const spent = spentBy(cat)
                 const p = pct(spent, cap)
                 const meta = categoryMeta(state, cat)
                 const alert = capAlert(state, cat)
-                const near = alert.enabled && p >= alert.percent
+                const fired = alert.enabled && p >= alert.percent
+                const alertTitle = !alert.enabled ? 'Aviso desligado' : fired ? `Chegou no aviso de ${alert.percent}%` : `Aviso ligado em ${alert.percent}%`
                 return (
                   <div key={cat} className="relative">
                   <button
@@ -105,18 +193,19 @@ export default function Goals() {
                       {privateMoney(brlShort(spent), hidden)} de {privateMoney(brlShort(cap), hidden)}
                     </span>
                   </button>
-                  {/* Aviso por categoria: liga/desliga e porcentagem */}
+                  {/* Fundo = aviso ligado; sino tocando na cor de aviso = chegou na porcentagem escolhida */}
                   <button
                     type="button"
                     onClick={() => openSheet({ type: 'capAlert', category: cat })}
-                    aria-label={alert.enabled ? `Aviso de ${meta.label} em ${alert.percent}%` : `Aviso de ${meta.label} desligado`}
-                    title={alert.enabled ? `Aviso em ${alert.percent}%` : 'Aviso desligado'}
+                    aria-label={`${meta.label}: ${alertTitle}`}
+                    title={alertTitle}
                     className={cx(
-                      'absolute top-3 right-3 grid size-[32px] place-items-center rounded-full transition hover:bg-white/[0.08] md:top-4 md:right-4',
-                      near ? 'bg-esk-lilac/15 text-esk-lilac' : alert.enabled ? 'text-esk-text-2' : 'text-esk-subtle',
+                      'absolute top-3 right-3 grid size-[32px] place-items-center rounded-full transition md:top-4 md:right-4',
+                      alert.enabled ? 'bg-esk-lilac/15 hover:bg-esk-lilac/25' : 'hover:bg-white/[0.08]',
+                      fired ? 'text-esk-warning' : alert.enabled ? 'text-esk-lilac' : 'text-esk-subtle',
                     )}
                   >
-                    {alert.enabled ? <Bell size={15} strokeWidth={1.8} /> : <BellOff size={15} strokeWidth={1.8} />}
+                    {fired ? <BellRing size={15} strokeWidth={1.8} /> : alert.enabled ? <Bell size={15} strokeWidth={1.8} /> : <BellOff size={15} strokeWidth={1.8} />}
                   </button>
                   </div>
                 )

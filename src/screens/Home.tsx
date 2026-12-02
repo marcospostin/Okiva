@@ -11,6 +11,8 @@ import { incomeLabel, kindOf } from '../lib/ledger'
 import { today } from '../data/mock'
 import { canCompareMonth, toISO } from '../lib/format'
 import { availableMonths, balanceOf, currentMonth, methodLabel, monthSummary, previousMonth, accountName, topAccounts, uncategorized, useStore } from '../state/store'
+import { spendAlert } from '../lib/income'
+import { Notice } from '../sheets/host/income'
 import { useUI } from '../state/ui'
 import { Donut } from '../components/charts'
 import { rememberReportsOpen, type ReportTab } from '../lib/reports'
@@ -71,6 +73,7 @@ export default function Home() {
   const isCurrent = month === currentMonth()
   const isFuture = summary.future
   const available = state.budget.total - summary.total
+  const overspend = isCurrent ? spendAlert(state.budget, summary.total) : null
   const budgetUsed = pct(summary.total, state.budget.total)
   // Mês em andamento: só nos últimos 5 dias. Mês encerrado: sempre
   const variation = summary.previousTotal && (!isCurrent || canCompareMonth(toISO(today()))) ? pct(summary.comparableTotal - summary.previousTotal, summary.previousTotal) : null
@@ -348,13 +351,13 @@ export default function Home() {
                       <span
                         className={cx(
                           'block h-full origin-left animate-[grow-x_700ms_cubic-bezier(0.2,0.8,0.2,1)_both] rounded-[4px] transition-[width] duration-700',
-                          available >= 0 ? 'bg-esk-lime' : 'bg-esk-lilac',
+                          available >= 0 ? 'bg-esk-lime' : overspend ? (overspend.level === 'income' ? 'bg-esk-negative' : 'bg-esk-warning') : 'bg-esk-lilac',
                         )}
                         style={{ width: `${Math.min(100, budgetUsed)}%` }}
                       />
                     </span>
                     <span className="flex items-baseline justify-between gap-3 leading-[1.3] whitespace-nowrap">
-                      <span className={cx('font-inter-m text-[13px] font-medium', available >= 0 ? 'text-esk-lime' : 'text-esk-lilac')}>
+                      <span className={cx('font-inter-m text-[13px] font-medium', available >= 0 ? 'text-esk-lime' : overspend ? (overspend.level === 'income' ? 'text-esk-negative' : 'text-esk-warning') : 'text-esk-lilac')}>
                         {available >= 0 ? `${privateMoney(brlShort(available), hidden)} ainda ${isFuture ? 'livres' : 'disponíveis'}` : `${privateMoney(brlShort(-available), hidden)} acima do teto`}
                       </span>
                       <span className="font-inter text-[12px] text-esk-muted">
@@ -362,6 +365,9 @@ export default function Home() {
                       </span>
                     </span>
                   </button>
+                )}
+                {overspend?.level === 'income' && (
+                  <Notice strong>Você gastou {privateMoney(brlShort(overspend.over), hidden)} a mais do que ganha este mês.</Notice>
                 )}
               </div>
 

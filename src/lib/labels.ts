@@ -33,3 +33,6 @@ export function methodLabel(state: AppState, t: Pick<Transaction, 'method' | 'ki
   const card = state.cards.find((c) => c.id === id)
   return card ? cardLabel(card) : 'Cartão'
 }
+
+/** Explicação da renda mensal (cadastro e Metas). */
+export const INCOME_HINT = 'Some tudo o que entra no mês, já com descontos. Ex.: salário R$ 3.500 + renda extra R$ 500 = R$ 4.000.'

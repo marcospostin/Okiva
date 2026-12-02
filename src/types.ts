@@ -143,6 +143,10 @@ export interface CapAlert {
 
 export interface Budget {
   total: number
+  /** Renda mensal de referência (0/ausente = não definida). Não entra no saldo. */
+  income?: number
+  /** false/ausente = sem limites nem avisos de renda (o valor fica guardado) */
+  incomeEnabled?: boolean
   caps: Partial<Record<CategoryId, number>>
   /** Aviso por categoria com teto. Ausente = ligado em 80%. */
   alerts?: Partial<Record<CategoryId, CapAlert>>

@@ -31,6 +31,8 @@ export type SheetState =
   | { type: 'goal'; id?: string }
   | { type: 'budget'; category?: CategoryId }
   | { type: 'cap' }
+  /** Renda mensal (back = sheet que volta a abrir depois de salvar) */
+  | { type: 'income'; back?: SheetState }
   | { type: 'balance' }
   /** Relatórios: lançamentos que formam um valor (category = oferece "ver onde gastei") */
   | { type: 'reportDetail'; title: string; subtitle?: string; ids: string[]; category?: CategoryId | null }

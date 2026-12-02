@@ -3,6 +3,7 @@ import { BugReportSheet, ChangeEmailSheet, ChangePasswordSheet, HelpSheet, Notif
 import { AnticipateSheet, BankAccountSheet, CapAlertSheet, CategorizeSheet, ReportDetailSheet, EditEntrySheet, EntrySheet, OngoingInstallmentSheet, PayInvoiceSheet, ReconcileSheet, TransferSheet, RecurrenceSheet, TransactionSheet } from './MoneySheets'
 import { CardSheet, InvoiceImportSheet } from './host/cards'
 import { DepositSheet, GoalSheet, SaveSheet } from './host/goals'
+import { IncomeSheet } from './host/income'
 import { BudgetSheet, CapSheet, CategoriesSheet, CategorySheet } from './host/budget'
 import { BalanceSheet, PlusSheet } from './host/misc'
 
@@ -60,6 +61,8 @@ function SheetSwitch({ sheet, close }: { sheet: SheetState; close: () => void })
       return <SaveSheet close={close} goalId={sheet.goalId} />
     case 'budget':
       return <BudgetSheet close={close} category={sheet.category} />
+    case 'income':
+      return <IncomeSheet close={close} back={sheet.back} />
     case 'cap':
       return <CapSheet close={close} />
     case 'balance':

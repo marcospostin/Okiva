@@ -291,6 +291,8 @@ export async function loadAccount(): Promise<AppState> {
     featuredGoalId: profile.featured_goal_id ?? '',
     budget: {
       total: num(profile.budget_total),
+      income: num(profile.monthly_income),
+      incomeEnabled: profile.income_enabled === true,
       caps: Object.fromEntries(caps.map((c) => [c.category, num(c.value)])),
       alerts: Object.fromEntries(caps.map((c) => [c.category, { enabled: c.alert_enabled, percent: c.alert_percent }])),
     },
@@ -512,6 +514,11 @@ export const sbGoalsApi = {
 /* ------------------------------------------------------------- orçamento */
 
 export const sbBudgetApi = {
+  setIncome: async (income: number, enabled: boolean) => {
+    const id = await uid()
+    await run(sb().from('profiles').update({ monthly_income: income, income_enabled: enabled }).eq('id', id))
+    return { income, enabled }
+  },
   setTotal: async (total: number) => {
     const id = await uid()
     await run(sb().from('profiles').update({ budget_total: total }).eq('id', id))

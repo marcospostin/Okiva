@@ -6,6 +6,7 @@ import { finishRecovery, signIn, signUp, startDemo } from '../services/auth'
 import { securityApi } from '../services/settings'
 import { errorMessage, USE_SUPABASE } from '../services/http'
 import { accountState, useStore } from '../state/store'
+import { INCOME_HINT } from '../lib/labels'
 import { useUI } from '../state/ui'
 import type { AppState, User } from '../types'
 import { Isotype } from '../components/Isotype'
@@ -268,9 +269,9 @@ export function PasswordInput({
 function useEnter() {
   const { dispatch } = useStore()
   const { notify } = useUI()
-  return (user: User, opts: { state?: AppState; balance?: number; welcome: string }) => {
+  return (user: User, opts: { state?: AppState; balance?: number; income?: number; welcome: string }) => {
     // Supabase: dados vindos do banco. Protótipo: dados salvos neste navegador.
-    dispatch({ type: 'hydrate', state: opts.state ?? accountState(user, { balance: opts.balance }) })
+    dispatch({ type: 'hydrate', state: opts.state ?? accountState(user, { balance: opts.balance, income: opts.income }) })
     notify(opts.welcome)
   }
 }
@@ -513,6 +514,7 @@ function SignupForm({ onSwitch }: { onSwitch: () => void }) {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [balance, setBalance] = useState(0)
+  const [income, setIncome] = useState(0)
   const [avatar, setAvatar] = useState<string>()
   const [photoError, setPhotoError] = useState<string>()
   const [remember, setRemember] = useState(true)
@@ -546,9 +548,9 @@ function SignupForm({ onSwitch }: { onSwitch: () => void }) {
     if (errors.email || errors.password || errors.confirm) return
     setLoading(true)
     try {
-      const result = await signUp({ name, email, password, avatar, balance, remember })
+      const result = await signUp({ name, email, password, avatar, balance, income, remember })
       if ('confirmEmail' in result) return setConfirmEmail(result.confirmEmail)
-      enter(result.user, { state: result.state, balance, welcome: 'Conta criada. Bem-vindo à Okiva!' })
+      enter(result.user, { state: result.state, balance, income, welcome: 'Conta criada. Bem-vindo à Okiva!' })
     } catch (err) {
       setError(errorMessage(err, 'Não deu para criar a conta agora. Tente de novo.'))
     } finally {
@@ -613,6 +615,10 @@ function SignupForm({ onSwitch }: { onSwitch: () => void }) {
         <Field label="Quanto você tem hoje?" htmlFor="balance">
           <MoneyInput id="balance" value={balance} onChange={setBalance} allowNegative />
           <span className="font-sat text-[12px] text-esk-subtle">Vira seu saldo inicial. Você pode ajustar depois na sua conta.</span>
+        </Field>
+        <Field label="Renda mensal (opcional)" htmlFor="monthly-income">
+          <MoneyInput id="monthly-income" value={income} onChange={setIncome} />
+          <span className="font-sat text-[12px] leading-[1.4] text-esk-subtle">{INCOME_HINT} Serve de referência para seus tetos: não entra no saldo, e você pode mudar ou desligar depois.</span>
         </Field>
         <RememberMe checked={remember} onChange={setRemember} />
         <FormError message={error} />

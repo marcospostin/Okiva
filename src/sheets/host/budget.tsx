@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CATEGORY_PALETTE, categoryMeta, findCategoryByLabel, hasCategory, nextCustomColor } from '../../data/categories'
 import { chipTextWidth, CHIP, fitChips, suggestCategories } from '../../lib/categorySuggestions'
 import { ChevronRight, Plus } from 'lucide-react'
-import { Chip, cx, Field, inputClass, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
+import { Chip, cx, Field, inputClass, LinkButton, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
 import { brlShort, privateMoney } from '../../lib/format'
 import { useStore } from '../../state/store'
 import { budgetApi, categoriesApi, rulesApi } from '../../services/finance'
@@ -14,12 +14,17 @@ import { useUI } from '../../state/ui'
 import { ConfirmDelete, useLast } from '../MoneySheets'
 import type { CategoryId } from '../../types'
 import { plural } from './common'
+import { activeIncome, capExcess, capsLeft, planExcess, totalExcess } from '../../lib/income'
+import { LimitNote, Notice } from './income'
 
 export function BudgetSheet({ close, category }: { close: () => void; category?: CategoryId }) {
   const { state, dispatch } = useStore()
   const { openSheet } = useUI()
   const { run, pending } = useMutation()
-  const [value, setValue] = useState(category ? (state.budget.caps[category] ?? 0) : state.budget.total)
+  const [value, setValue] = useState(category ? (state.budget.caps[category] ?? 0) : state.budget.total || activeIncome(state.budget))
+  const route = { type: 'budget', category } as const
+  const excess = category ? capExcess(state.budget, category, value) : totalExcess(state.budget, value)
+  const capsOver = category ? 0 : planExcess({ ...state.budget, total: value }).caps
   const title = category ? `Teto de ${categoryMeta(state, category).label}` : 'Teto do mês'
   return (
     <Sheet title={title} onClose={close}>
@@ -27,7 +32,7 @@ export function BudgetSheet({ close, category }: { close: () => void; category?:
         className="flex flex-col gap-5"
         onSubmit={async (e) => {
           e.preventDefault()
-          if (value <= 0) return
+          if (value <= 0 || excess > 0) return
           const ok = category
             ? await run('save', () => budgetApi.setCap(category, value), (r) => dispatch({ type: 'setCap', category: r.category, value: r.value }), 'Teto atualizado')
             : await run('save', () => budgetApi.setTotal(value), (r) => dispatch({ type: 'setBudgetTotal', value: r.total }), 'Teto atualizado')
@@ -37,7 +42,18 @@ export function BudgetSheet({ close, category }: { close: () => void; category?:
         <Field label="Limite de gasto do mês" htmlFor="cap">
           <MoneyInput id="cap" value={value} onChange={setValue} large autoFocus />
         </Field>
-        <PrimaryButton type="submit" disabled={value <= 0} loading={pending === 'save'}>
+        <LimitNote kind={category ? 'cap' : 'total'} excess={excess} left={category ? capsLeft(state.budget, category) : activeIncome(state.budget)} back={route} />
+        {value > 0 && excess === 0 && capsOver > 0 && (
+          <Notice>
+            Seus tetos por categoria passam deste valor em {privateMoney(brlShort(capsOver), state.hideBalance)}. Pode salvar: nada será alterado. Depois, ajuste os tetos em Metas.
+          </Notice>
+        )}
+        {!category && activeIncome(state.budget) === 0 && (
+          <div className="-mt-2">
+            <LinkButton onClick={() => openSheet({ type: 'income', back: route })}>{state.budget.income ? 'Ligar renda mensal' : 'Definir renda mensal'}</LinkButton>
+          </div>
+        )}
+        <PrimaryButton type="submit" disabled={value <= 0 || excess > 0} loading={pending === 'save'}>
           Salvar teto
         </PrimaryButton>
         {category && state.budget.caps[category] !== undefined && (
@@ -123,6 +139,7 @@ export function CapSheet({ close }: { close: () => void }) {
   const [name, setName] = useState('')
   const [value, setValue] = useState(0)
   const [tries, setTries] = useState(0)
+  const excess = capExcess(state.budget, undefined, value)
   const trimmed = name.trim()
   const sameName = creating && trimmed ? findCategoryByLabel(state, trimmed) : undefined
   const sameNameHasCap = sameName !== undefined && state.budget.caps[sameName] !== undefined
@@ -138,7 +155,7 @@ export function CapSheet({ close }: { close: () => void }) {
 
   async function save() {
     setTries((n) => n + 1)
-    if (value <= 0) return
+    if (value <= 0 || excess > 0) return
     let label: string
     let existingId: CategoryId | undefined
     let txIds: string[] = []
@@ -227,7 +244,8 @@ export function CapSheet({ close }: { close: () => void }) {
         <Field label="Limite de gasto do mês" htmlFor="newcap">
           <MoneyInput id="newcap" value={value} onChange={setValue} large />
         </Field>
-        <PrimaryButton type="submit" disabled={value <= 0} loading={pending === 'save'}>
+        <LimitNote kind="cap" excess={excess} left={capsLeft(state.budget)} back={{ type: 'cap' }} />
+        <PrimaryButton type="submit" disabled={value <= 0 || excess > 0} loading={pending === 'save'}>
           Criar teto
         </PrimaryButton>
       </form>
