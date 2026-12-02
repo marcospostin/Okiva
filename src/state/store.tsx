@@ -4,7 +4,7 @@ import { normalizeLabel, SUGGESTED_CATEGORIES } from '../data/categories'
 import { savePrefs } from '../services/supabaseApi'
 import { DEMO_USER, initialState, today } from '../data/mock'
 import { restoreSession, sessionEmail, signOut } from '../services/auth'
-import { monthKey, toISO, shiftMonth, byDateDesc } from '../lib/format'
+import { monthKey, toISO, shiftMonth, byDateDesc, daysLeftIn } from '../lib/format'
 import { cardLabel } from '../lib/labels'
 import { accountEffect, adjustInvoice, balanceEffect, ensureAccounts, isExpense, kindOf, processDueLocal, round2 } from '../lib/ledger'
 import type { Account, AppState, Budget, CapAlert, Card, CategoryId, CategoryRule, CustomCategory, Goal, GoalDeposit, InvoiceImport, NotificationPrefs, Recurrence, Stage, Transaction, User } from '../types'
@@ -520,6 +520,8 @@ export interface MonthSummary {
   key: string
   /** Só gastos (o que conta no teto) */
   total: number
+  /** O que entra na comparação com o mês anterior: no mês em andamento, só até hoje (sem parcelas a vencer) */
+  comparableTotal: number
   previousTotal: number
   /** Mês em andamento: o anterior foi somado só até este dia (comparação justa) */
   previousUntilDay?: number
@@ -543,7 +545,9 @@ export function monthSummary(state: AppState, key: string): MonthSummary {
   // Mês em andamento: compara com o mesmo período do mês anterior (até o mesmo dia). Antes comparava
   // o mês pela metade com o mês anterior inteiro, e no começo do mês sempre aparecia "xx% menos".
   const partial = key === currentMonth()
-  const untilDay = Number(todayISO().slice(8, 10))
+  // No último dia não há corte: os dois meses inteiros
+  const lastDay = partial && daysLeftIn(todayISO()) === 0
+  const untilDay = lastDay ? 31 : Number(todayISO().slice(8, 10))
   const previousTotal = state.transactions
     .filter((t) => isExpense(t) && monthKey(t.date) === prevKey && (!partial || Number(t.date.slice(8, 10)) <= untilDay))
     .reduce((s, t) => s + t.amount, 0)
@@ -555,8 +559,9 @@ export function monthSummary(state: AppState, key: string): MonthSummary {
   return {
     key,
     total: round2(expenses.reduce((s, t) => s + t.amount, 0)),
+    comparableTotal: round2(expenses.filter((t) => !partial || Number(t.date.slice(8, 10)) <= untilDay).reduce((s, t) => s + t.amount, 0)),
     previousTotal: round2(previousTotal),
-    previousUntilDay: partial ? untilDay : undefined,
+    previousUntilDay: partial && !lastDay ? untilDay : undefined,
     byCategory,
     uncategorized: round2(expenses.filter((t) => t.category === null).reduce((s, t) => s + t.amount, 0)),
     transactions: txs,

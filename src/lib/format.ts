@@ -67,6 +67,16 @@ export function shiftMonth(key: string, delta: number) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
+/** Dias que faltam para o mês acabar (0 = último dia). */
+export const daysLeftIn = (iso: string) => new Date(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)), 0).getDate() - Number(iso.slice(8, 10))
+
+/**
+ * "X% menos/mais que o mês anterior" só aparece no mês em andamento nos últimos 5 dias: antes disso
+ * há poucos gastos (e parcelas a vencer), e a porcentagem confunde mais do que ajuda.
+ */
+export const COMPARE_LAST_DAYS = 5
+export const canCompareMonth = (todayIso: string) => daysLeftIn(todayIso) < COMPARE_LAST_DAYS
+
 /** Menor data aceita nos formulários (evita "0202" ou "20255" digitados à mão). */
 export const MIN_DATE = '2000-01-01'
 

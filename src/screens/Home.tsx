@@ -9,7 +9,7 @@ import { InstallmentsBlock } from '../components/InstallmentsBlock'
 import { brl, brlShort, privateExpense, privateIncome, privateMoney, monthName, pct, relativeDay, byDateDesc } from '../lib/format'
 import { incomeLabel, kindOf } from '../lib/ledger'
 import { today } from '../data/mock'
-import { toISO } from '../lib/format'
+import { canCompareMonth, toISO } from '../lib/format'
 import { availableMonths, balanceOf, currentMonth, methodLabel, monthSummary, previousMonth, accountName, topAccounts, uncategorized, useStore } from '../state/store'
 import { useUI } from '../state/ui'
 import { Donut } from '../components/charts'
@@ -72,7 +72,8 @@ export default function Home() {
   const isFuture = summary.future
   const available = state.budget.total - summary.total
   const budgetUsed = pct(summary.total, state.budget.total)
-  const variation = summary.previousTotal ? pct(summary.total - summary.previousTotal, summary.previousTotal) : null
+  // Mês em andamento: só nos últimos 5 dias. Mês encerrado: sempre
+  const variation = summary.previousTotal && (!isCurrent || canCompareMonth(toISO(today()))) ? pct(summary.comparableTotal - summary.previousTotal, summary.previousTotal) : null
   const todayKey = toISO(today())
   // Busca: procura em todos os meses (não só no escolhido)
   const [query, setQuery] = useState('')
