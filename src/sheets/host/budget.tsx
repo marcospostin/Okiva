@@ -45,7 +45,7 @@ export function BudgetSheet({ close, category }: { close: () => void; category?:
         <LimitNote kind={category ? 'cap' : 'total'} excess={excess} left={category ? capsLeft(state.budget, category) : activeIncome(state.budget)} back={route} />
         {value > 0 && excess === 0 && capsOver > 0 && (
           <Notice>
-            Seus tetos por categoria passam deste valor em {privateMoney(brlShort(capsOver), state.hideBalance)}. Pode salvar: nada será alterado. Depois, ajuste os tetos em Metas.
+            Seus tetos por categoria passam deste valor em {privateMoney(brlShort(capsOver), state.hideBalance)}. Pode salvar: nada será alterado. Depois, ajuste os tetos em Planejar.
           </Notice>
         )}
         {!category && activeIncome(state.budget) === 0 && (
@@ -148,7 +148,7 @@ export function CapSheet({ close }: { close: () => void }) {
       ? !trimmed
         ? 'Dê um nome para a categoria.'
         : sameNameHasCap
-          ? `${categoryMeta(state, sameName).label} já tem teto. Toque nela em Metas para ajustar.`
+          ? `${categoryMeta(state, sameName).label} já tem teto. Toque nela em Planejar para ajustar.`
           : undefined
       : undefined
   const fromData = shown.some((s) => s.source === 'keyword' || s.source === 'spend')
@@ -361,7 +361,7 @@ export function CategorySheet({ id }: { close: () => void; id?: string }) {
         </Field>
         {cat && (
           <p className="-mt-2 font-sat text-[13px] text-esk-subtle">
-            {plural(uses, 'lançamento usa', 'lançamentos usam')} essa categoria{recs ? ` · ${plural(recs, 'recorrência', 'recorrências')}` : ''}{hasCap ? ' · tem teto em Metas' : ''}.
+            {plural(uses, 'lançamento usa', 'lançamentos usam')} essa categoria{recs ? ` · ${plural(recs, 'recorrência', 'recorrências')}` : ''}{hasCap ? ' · tem teto em Planejar' : ''}.
           </p>
         )}
         <PrimaryButton type="submit" loading={pending === 'save'}>

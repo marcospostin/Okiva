@@ -1,8 +1,8 @@
 import { ArrowUpRight, Bell, BellOff, BellRing, ChevronRight, Plus, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { categoryMeta } from '../data/categories'
 import { Asset, GoalIcon } from '../components/icons'
-import { ActionRow, CountUp, cx, EmptyState, FeatureCard, Kicker, PrimaryButton, ListPanel, ListRow, Page, ProgressBar, RoundButton, Ring, ScreenHeader, SectionHeader } from '../components/ui'
+import { ActionRow, CountUp, cx, EmptyState, FeatureCard, Kicker, LinkButton, PrimaryButton, ListPanel, ListRow, Page, ProgressBar, Ring, ScreenHeader, SectionHeader } from '../components/ui'
 import { brl, brlShort, deadlineLabel, pct, privateMoney } from '../lib/format'
 import { getInsight } from '../services/ai'
 import { capAlert, currentMonth, daysLeftInMonth, monthSummary, useStore } from '../state/store'
@@ -13,6 +13,7 @@ import { forecastText, type MarketRates } from '../lib/goals'
 import { useRates } from '../services/rates'
 import { accountFree, goalForecast } from '../state/goals'
 import { OvercommitNotice } from '../sheets/host/goalPlace'
+import { takeGoalsFocus } from '../lib/planning'
 import { useUI } from '../state/ui'
 import type { AppState, CategoryId, Goal } from '../types'
 
@@ -64,24 +65,24 @@ export default function Goals() {
   const market = useRates()
   // Contas com menos dinheiro do que as metas reservaram
   const short = state.accounts.filter((a) => state.goals.some((g) => g.accountId === a.id && g.saved > 0) && accountFree(state, a.id) < 0)
+  // Veio da Home em "Ver todas" as metas: a troca de tela volta ao topo, então desce depois
+  useEffect(() => {
+    if (!takeGoalsFocus()) return
+    setTimeout(() => document.getElementById('metas')?.scrollIntoView({ block: 'start' }), 80)
+  }, [])
   const [inviteHidden, setInviteHidden] = useState(() => readFlag(inviteKey))
 
   return (
     <div className="min-h-[calc(100dvh-var(--tabbar-space,0px))] bg-esk-bg-2">
       <Page>
         <ScreenHeader
-          title="Metas"
-          action={
-            <RoundButton label="Nova meta" onClick={() => openSheet({ type: 'goal' })}>
-              <Asset name="5e25d.svg" size={19} />
-            </RoundButton>
-          }
+          title="Planejar"
         />
 
         <div className="grid gap-x-12 wide:grid-cols-2 md:pt-4 lg:gap-x-16">
           {/* This month: budget */}
-          <section aria-label="Este mês" className="flex flex-col gap-[18px] pt-6">
-            <SectionHeader title="Este mês" action={<span className="font-sat text-[13px] text-esk-subtle">{daysLeftInMonth() === 0 ? 'Último dia do mês' : daysLeftInMonth() === 1 ? 'Falta 1 dia' : `Faltam ${daysLeftInMonth()} dias`}</span>} />
+          <section aria-label="Tetos" className="flex flex-col gap-[18px] pt-6">
+            <SectionHeader title="Tetos" action={<span className="font-sat text-[13px] text-esk-subtle">{daysLeftInMonth() === 0 ? 'Último dia do mês' : daysLeftInMonth() === 1 ? 'Falta 1 dia' : `Faltam ${daysLeftInMonth()} dias`}</span>} />
             <div className="flex flex-col gap-3">
             <button
               type="button"
@@ -244,7 +245,14 @@ export default function Goals() {
           </section>
 
           {/* Saving for */}
-          <section aria-label="Guardando" className="flex flex-col pt-10 md:pt-6">
+          <section id="metas" aria-label="Metas" className="flex scroll-mt-6 flex-col gap-[18px] pt-10 md:pt-6">
+            <SectionHeader
+              title="Metas"
+              action={
+                featured && <LinkButton onClick={() => openSheet({ type: 'goal' })}>Nova meta</LinkButton>
+              }
+            />
+            <div className="flex flex-col">
             {short.length > 0 && (
               <div className="flex flex-col gap-3 pb-4">
                 {short.map((a) => (
@@ -254,7 +262,7 @@ export default function Goals() {
             )}
             {featured ? (
               <div className="flex flex-col gap-[18px]">
-                <SectionHeader title="Meta principal" />
+                <h3 className="font-sat text-[17px] font-medium text-esk-muted">Meta principal</h3>
                 <div>
                 <button type="button" onClick={() => openSheet({ type: 'goalDetail', id: featured.id })} className="w-full text-left transition active:scale-[0.99]">
                   <FeatureCard>
@@ -331,6 +339,7 @@ export default function Goals() {
                 </span>
               </button>
             )}
+            </div>
           </section>
 
           {/* Stage 1: the assistant is one tap away, behind the Okiva Plus explanation */}

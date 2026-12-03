@@ -22,7 +22,7 @@ type Story = StoryObj<typeof meta>
 
 const Content = () => (
   <>
-    <ScreenHeader title="Metas" />
+    <ScreenHeader title="Planejar" />
     <div className="flex flex-col gap-4 pt-6">
       <SectionHeader title="Seção" />
       <div className="h-[160px] rounded-[26px] bg-esk-surface" />

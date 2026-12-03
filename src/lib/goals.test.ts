@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Goal, GoalDeposit } from '../types'
-import { applyMoves, forecast, forecastText, goalAverage, monthsToGoal, realRate, splitByWeight, suggestRate, yieldRates, yieldWeights } from './goals'
+import { applyMoves, forecast, forecastText, goalAverage, monthsToGoal, realRate, splitByWeight, suggestRate, yieldRates, yieldWeights, forecastShort } from './goals'
 
 const M = { selic: 13.75, selicLow: 10.25, poupanca: 0.6714 }
 const goal = (p: Partial<Goal> = {}): Goal => ({ id: 'g', name: 'G', target: 70000, saved: 14000, icon: 'home', startedAt: '2026-01', deposited: 0, ...p })
@@ -61,4 +61,17 @@ describe('metas', () => {
     expect(suggestRate(acc, r, yieldRates('cdi', 100, M))).toBe(r)
     expect(suggestRate({ ...acc, yieldKept: r }, r, yieldRates('cdi', 100, M))).toBeNull()
   })
+})
+
+it('encurta a previsão para a Home', () => {
+  const short = (fast: number | null, slow: number | null) => forecastShort({ fast, slow } as Parameters<typeof forecastShort>[0])
+  expect(short(56, 62)).toBe('Faltam cerca de 5 anos')
+  expect(short(14, 14)).toBe('Falta cerca de 1 ano')
+  expect(short(16, 19)).toBe('Falta cerca de 1 ano e meio')
+  expect(short(11, 12)).toBe('Falta cerca de 1 ano')
+  expect(short(5, 5)).toBe('Faltam cerca de 5 meses')
+  expect(short(1, 1)).toBe('Falta cerca de 1 mês')
+  expect(short(23, null)).toBe('Falta mais de 1 ano e meio')
+  expect(short(0, 0)).toBeNull()
+  expect(short(null, null)).toBeNull()
 })

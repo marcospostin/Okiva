@@ -80,7 +80,7 @@ export function IncomeSheet({ close, back }: { close: () => void; back?: SheetRo
             {excess.total > 0
               ? `Seu teto do mês fica ${privateMoney(brlShort(excess.total), hidden)} acima da renda.`
               : `Seus tetos por categoria ficam ${privateMoney(brlShort(excess.caps), hidden)} acima do limite.`}{' '}
-            Pode salvar: nada será alterado. Depois, ajuste os tetos em Metas.
+            Pode salvar: nada será alterado. Depois, ajuste os tetos em Planejar.
           </Notice>
         )}
         <p className="font-sat text-[12px] text-esk-subtle">É só uma referência: não muda seu saldo nem cria uma receita.</p>

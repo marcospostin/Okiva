@@ -136,6 +136,18 @@ export function forecastText(f: Forecast): string | null {
   return `Faltam de ${monthsText(f.fast)} a ${monthsText(f.slow)}`
 }
 
+/** Versão curta, para a Home: meio da faixa, em meses até 1 ano e depois de meio em meio ano. */
+export function forecastShort(f: Forecast): string | null {
+  if (!f.fast) return null
+  const months = f.slow === null ? f.fast : Math.round((f.fast + f.slow) / 2)
+  const about = f.slow === null ? 'mais de' : 'cerca de'
+  if (months < 12) return months === 1 ? `Falta ${about} 1 mês` : `Faltam ${about} ${months} meses`
+  // "mais de" arredonda para baixo, senão prometeria mais do que se sabe
+  const halves = f.slow === null ? Math.floor(months / 6) : Math.round(months / 6)
+  const years = Math.floor(halves / 2)
+  return `${years === 1 ? `Falta ${about} 1 ano` : `Faltam ${about} ${years} anos`}${halves % 2 ? ' e meio' : ''}`
+}
+
 /* ------------------------------------------------------------- dividir o rendimento */
 
 /** Divide em centavos na proporção dos pesos; a sobra vai para quem tem o maior peso. */

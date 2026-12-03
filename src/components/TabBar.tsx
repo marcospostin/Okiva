@@ -48,7 +48,7 @@ const TABS: Tab[] = [
     pitch: PLUS_PITCH.assistant,
   },
   { view: 'cards', label: 'Cartões', icon: (n) => <TintIcon name="3b177.svg" size={n} /> },
-  { view: 'goals', label: 'Metas', icon: (n) => <TintIcon name="3e49f.svg" size={n} /> },
+  { view: 'goals', label: 'Planejar', icon: (n) => <TintIcon name="3e49f.svg" size={n} /> },
 ]
 
 /** Barra lateral (tablet/computador): o Assistente vai para o topo, o resto segue a ordem do celular. */

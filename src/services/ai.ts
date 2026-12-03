@@ -293,7 +293,7 @@ function mockReply(question: string, state: AppState): AssistantReply {
   }
 
   if (/guard|viagem|japao|meta|objetivo|econom|poupar/.test(q)) {
-    if (state.goals.length === 0) return text('Você ainda não tem metas. Crie uma em Metas e eu calculo quanto falta e em quanto tempo você chega lá.')
+    if (state.goals.length === 0) return text('Você ainda não tem metas. Crie uma em Planejar e eu calculo quanto falta e em quanto tempo você chega lá.')
     const delivery = deliveryOf(state, month)
     const cut = Math.max(50, Math.round((delivery * 0.25) / 10) * 10)
     const plan = tripPlan(state, cut)
@@ -332,7 +332,7 @@ function mockReply(question: string, state: AppState): AssistantReply {
     if (summary.total === 0) return text(`Você ainda não registrou gastos em ${monthLabel(month)}.`)
     const top = summary.byCategory[0]
     const where = top ? `, a maior parte em ${categoryLabel(state, top.category)}. ` : '. '
-    if (state.budget.total <= 0) return text('Este mês você gastou ', [brlShort(summary.total)], `${where}Defina um teto em Metas e eu digo quanto ainda pode gastar.`)
+    if (state.budget.total <= 0) return text('Este mês você gastou ', [brlShort(summary.total)], `${where}Defina um teto em Planejar e eu digo quanto ainda pode gastar.`)
     const left = state.budget.total - summary.total
     return text('Este mês você gastou ', [brlShort(summary.total)], where, left >= 0 ? `Ainda pode gastar ${brlShort(left)}.` : `Passou ${brlShort(-left)} do teto.`)
   }
