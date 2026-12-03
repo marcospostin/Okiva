@@ -5,7 +5,7 @@
 import { accountLabel, cardShort } from './labels'
 import type { AppState, Transaction } from '../types'
 import { brl, HIDDEN_MONEY } from './format'
-import { kindOf } from './ledger'
+import { isRefund, kindOf } from './ledger'
 
 /** "Nubank → Nubank · Caixinha 01" / "Ajuste de saldo · Inter" / "Ajuste da fatura · Nubank" */
 export function movementSubtitle(state: AppState, t: Transaction) {
@@ -20,7 +20,7 @@ export function movementSubtitle(state: AppState, t: Transaction) {
   if (t.method.type === 'card') {
     const id = t.method.cardId
     const card = state.cards.find((c) => c.id === id)
-    return `Ajuste da fatura · ${card ? cardShort(card) : 'Cartão'}`
+    return `${isRefund(t) ? 'Estorno na fatura' : 'Ajuste da fatura'} · ${card ? cardShort(card) : 'Cartão'}`
   }
   return `Ajuste de saldo · ${accountLabel(state, t.accountId)}`
 }

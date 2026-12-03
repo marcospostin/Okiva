@@ -129,6 +129,7 @@ export type Database = {
           started_on: string
           color: Database["public"]["Enums"]["card_color"]
           created_at: string
+          closing_day: number | null
           due_day: number
           id: string
           invoice: number
@@ -147,6 +148,7 @@ export type Database = {
           started_on?: string
           color?: Database["public"]["Enums"]["card_color"]
           created_at?: string
+          closing_day?: number | null
           due_day: number
           id?: string
           invoice?: number
@@ -165,6 +167,7 @@ export type Database = {
           started_on?: string
           color?: Database["public"]["Enums"]["card_color"]
           created_at?: string
+          closing_day?: number | null
           due_day?: number
           id?: string
           invoice?: number
@@ -612,6 +615,7 @@ export type Database = {
           category: string | null
           created_at: string
           date: string
+          external_id: string | null
           id: string
           installment_group: string | null
           installment_number: number | null
@@ -636,6 +640,7 @@ export type Database = {
           category?: string | null
           created_at?: string
           date?: string
+          external_id?: string | null
           id?: string
           installment_group?: string | null
           installment_number?: number | null
@@ -660,6 +665,7 @@ export type Database = {
           category?: string | null
           created_at?: string
           date?: string
+          external_id?: string | null
           id?: string
           installment_group?: string | null
           installment_number?: number | null
@@ -746,6 +752,7 @@ export type Database = {
           p_items: Json
           p_ongoing?: Json
           p_total: number
+          p_sum?: boolean
         }
         Returns: Json
       }

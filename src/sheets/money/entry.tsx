@@ -8,7 +8,7 @@ import { CategoryRowIcon } from '../../components/icons'
 import { Chip, cx, Field, inputClass, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
 import { movementAmount } from '../../lib/movements'
 import { brl, brlShort, isValidDate, longDate, MIN_DATE, monthKey, privateExpense, privateIncome, privateMoney } from '../../lib/format'
-import { futureCardInstallments, INCOME_SOURCES, incomeLabel, installmentGroup, isIncomeSource, kindOf, splitInstallments } from '../../lib/ledger'
+import { futureCardInstallments, INCOME_SOURCES, incomeLabel, installmentGroup, isIncomeSource, kindOf, splitInstallments, isRefund } from '../../lib/ledger'
 import { accountLabel, accountName, cardLabel, cardShort, capWarning, monthSpent, methodLabel, ruleFor, todayISO, useStore } from '../../state/store'
 import { goalsApi, installmentsApi, recurrencesApi, transactionsApi } from '../../services/finance'
 import { movesOf } from '../../lib/goals'
@@ -407,8 +407,8 @@ export function TransactionSheet({ close, id }: { close: () => void; id: string 
   } else if (k === 'adjustment') {
     rows.push(
       [card ? 'Cartão' : 'Conta', card ? cardLabel(card) : accountLabel(state, t.accountId)],
-      ['Motivo', 'Conferência com o banco'],
-      ['Conta no mês?', 'Não: só corrige o valor'],
+      ['Motivo', isRefund(t) ? 'Estorno na fatura' : 'Conferência com o banco'],
+      ['Conta no mês?', isRefund(t) ? 'Não: só diminui a fatura' : 'Não: só corrige o valor'],
     )
   } else if (k === 'income') {
     rows.push(['Origem', incomeLabel(t.category)], ['Recebido em', accountName(state, t.accountId)])
@@ -437,13 +437,13 @@ export function TransactionSheet({ close, id }: { close: () => void; id: string 
   }
   if (rec) rows.push(['Repete', `Todo dia ${rec.day}`])
   if (k === 'transfer') rows.push(['Conta no mês?', 'Não: o dinheiro só mudou de lugar'])
-  if (k === 'expense' && !t.installment) rows.push(['Origem', t.source === 'fatura' ? 'Lido da fatura (IA)' : rec ? 'Recorrência' : 'Digitado por você'])
+  if (k === 'expense' && !t.installment) rows.push(['Origem', t.source === 'fatura' ? 'Importado de arquivo' : rec ? 'Recorrência' : 'Digitado por você'])
 
   const title =
     k === 'transfer'
       ? 'Transferência'
       : k === 'adjustment'
-        ? 'Ajuste'
+        ? isRefund(t) ? 'Estorno' : 'Ajuste'
         : k === 'income'
           ? 'Detalhe da receita'
           : k === 'invoice_payment'
@@ -455,7 +455,7 @@ export function TransactionSheet({ close, id }: { close: () => void; id: string 
     ? k === 'transfer'
       ? 'Apagar esta transferência? O dinheiro volta para a conta de origem.'
       : card
-        ? 'Apagar este ajuste? A fatura volta ao valor de antes.'
+        ? (isRefund(t) ? 'Apagar este estorno?' : 'Apagar este ajuste?') + ' A fatura volta ao valor de antes.'
         : 'Apagar este ajuste? O saldo volta ao valor de antes.'
     : t.installment
     ? `Apagar a compra inteira? As ${t.installment.total} parcelas saem de todos os meses.`

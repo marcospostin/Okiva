@@ -38,7 +38,7 @@ export function BalanceSheet({ close }: { close: () => void }) {
 
 const PLUS_FEATURES = [
   { icon: <MessageCircle size={20} strokeWidth={1.8} />, title: 'Assistente com IA', text: 'Pergunte sobre gastos, cartões e metas. Ele responde com os seus números.' },
-  { icon: <FileText size={20} strokeWidth={1.8} />, title: 'Leitura de fatura', text: 'Envie o PDF ou uma foto. A IA categoriza e você confirma.' },
+  { icon: <FileText size={20} strokeWidth={1.8} />, title: 'Importar fatura e extrato', text: 'Envie o OFX ou CSV do banco. O Okiva evita repetidos e você confirma.' },
   { icon: <Sparkles size={20} strokeWidth={1.8} />, title: 'Dicas para suas metas', text: 'Sugestões de onde economizar para chegar antes.' },
 ]
 

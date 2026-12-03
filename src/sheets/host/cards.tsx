@@ -6,7 +6,7 @@ import { categoryMeta } from '../../data/categories'
 import { cx, Field, inputClass, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
 import { brl, brlShort, longDate, privateExpense, privateIncome, privateMoney } from '../../lib/format'
 import { accountLabel, cardLabel, cardName, cardNickname, cardShort, useStore } from '../../state/store'
-import { incomeLabel, kindOf } from '../../lib/ledger'
+import { incomeLabel, isRefund, kindOf } from '../../lib/ledger'
 import { BankSuggestions } from '../../components/BankSuggestions'
 import { BANK_LIST_ID } from '../../data/banks'
 import { cardsApi, invoicesApi } from '../../services/finance'
@@ -33,6 +33,7 @@ export function CardSheet({ close, id }: { close: () => void; id?: string }) {
   // Fatura depois de salvar: a inicial muda, os lançamentos continuam somando por cima
   const projected = card ? Math.max(0, Math.round((card.invoice + opening - savedOpening) * 100) / 100) : opening
   const [dueDay, setDueDay] = useState(String(card?.dueDay ?? 10))
+  const [closingDay, setClosingDay] = useState(card?.closingDay ? String(card.closingDay) : '')
   const [tries, setTries] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const errors = {
@@ -40,6 +41,7 @@ export function CardSheet({ close, id }: { close: () => void; id?: string }) {
     last4: !/^\d{4}$/.test(last4) ? 'Use os 4 últimos dígitos.' : undefined,
     limit: limit <= 0 ? 'Informe o limite.' : undefined,
     dueDay: !(Number(dueDay) >= 1 && Number(dueDay) <= 31) ? 'Dia entre 1 e 31.' : undefined,
+    closingDay: closingDay && !(Number(closingDay) >= 1 && Number(closingDay) <= 31) ? 'Dia entre 1 e 31.' : closingDay && Number(closingDay) === Number(dueDay) ? 'Use um dia diferente do vencimento.' : undefined,
   }
   const valid = !Object.values(errors).some(Boolean)
   const show = (e?: string) => (tries ? e : undefined)
@@ -47,7 +49,7 @@ export function CardSheet({ close, id }: { close: () => void; id?: string }) {
   async function save() {
     setTries((n) => n + 1)
     if (!valid) return
-    const input = { bank: bank.trim(), nickname: nickname.trim() || bank.trim(), last4, limit, openingInvoice: opening, dueDay: Number(dueDay) }
+    const input = { bank: bank.trim(), nickname: nickname.trim() || bank.trim(), last4, limit, openingInvoice: opening, dueDay: Number(dueDay), closingDay: closingDay ? Number(closingDay) : undefined }
     if (card) {
       const ok = await run('save', () => cardsApi.update({ ...card, ...input, invoice: projected }), (saved) => dispatch({ type: 'saveCard', card: saved }), 'Cartão atualizado')
       if (ok) close()
@@ -103,14 +105,9 @@ export function CardSheet({ close, id }: { close: () => void; id?: string }) {
         <Field label="Limite" htmlFor="limit" error={show(errors.limit)} attempt={tries}>
           <MoneyInput id="limit" value={limit} onChange={setLimit} />
         </Field>
-        <div className="grid grid-cols-[minmax(0,1fr)_120px] gap-3">
-          <Field label={card ? 'Fatura quando começou' : 'Fatura deste mês'} htmlFor="inv">
-            <MoneyInput id="inv" value={opening} onChange={setOpening} />
-          </Field>
-          <Field label="Vence dia" htmlFor="due" error={show(errors.dueDay)} attempt={tries}>
-            <input id="due" inputMode="numeric" className={inputClass} value={dueDay} onChange={(e) => setDueDay(e.target.value.replace(/\D/g, '').slice(0, 2))} />
-          </Field>
-        </div>
+        <Field label={card ? 'Fatura quando começou' : 'Fatura antes do Okiva'} htmlFor="inv">
+          <MoneyInput id="inv" value={opening} onChange={setOpening} />
+        </Field>
         <p className="-mt-2 font-sat text-[12px] leading-[1.45] text-esk-subtle">
           {card ? (
             <>
@@ -118,9 +115,18 @@ export function CardSheet({ close, id }: { close: () => void; id?: string }) {
               <span className="text-esk-muted">Fatura agora: {privateMoney(brl(projected), state.hideBalance)}</span>
             </>
           ) : (
-            'O valor a pagar da fatura atual, não o limite usado. Compra parcelada entra só com a parcela deste mês.'
+            'O que você já deve na fatura hoje, não o limite usado. Depois, a fatura é a soma dos gastos lançados. Compra parcelada entra só com a parcela deste mês.'
           )}
         </p>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Fecha dia (opcional)" htmlFor="closing" error={show(errors.closingDay)} attempt={tries}>
+            <input id="closing" inputMode="numeric" className={inputClass} placeholder="Ex.: 3" value={closingDay} onChange={(e) => setClosingDay(e.target.value.replace(/\D/g, '').slice(0, 2))} />
+          </Field>
+          <Field label="Vence dia" htmlFor="due" error={show(errors.dueDay)} attempt={tries}>
+            <input id="due" inputMode="numeric" className={inputClass} value={dueDay} onChange={(e) => setDueDay(e.target.value.replace(/\D/g, '').slice(0, 2))} />
+          </Field>
+        </div>
+        <p className="-mt-2 font-sat text-[12px] leading-[1.45] text-esk-subtle">Com o fechamento, o Okiva separa a fatura fechada da que ainda está aberta. Compras desse dia em diante vão para a próxima.</p>
         {/* Over-limit happens in real life: warn, never block */}
         {limit > 0 && projected > limit && (
           <p role="status" className="animate-rise font-sat text-[13px] text-esk-lilac">A fatura passa do limite em {brlShort(projected - limit)}. Confira os valores.</p>
@@ -173,7 +179,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
             ['Arquivo', inv.fileName],
             statement ? ['Conta', accountLabel(state, inv.accountId!)] : ['Cartão', card ? cardLabel(card) : 'Sem cartão'],
             [statement ? 'Importado em' : 'Importada em', longDate(inv.importedAt)],
-            ...(statement ? [] : [['Total da fatura', privateMoney(brl(inv.total), hidden)] as [string, string]]),
+            ...(statement ? [] : [['Total do arquivo', privateMoney(brl(inv.total), hidden)] as [string, string]]),
             ['Lançamentos', `${txs.length} · ${statement ? (sum < 0 ? '− ' : '+ ') : ''}${privateMoney(brl(Math.abs(sum)), hidden)}`],
           ]}
         />
@@ -191,11 +197,11 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate font-sat text-[15px] font-medium text-white">{t.name}</span>
                     <span className="font-sat text-[12px] text-esk-subtle">
-                      {kindOf(t) === 'income' ? incomeLabel(t.category) : kindOf(t) === 'invoice_payment' ? 'Pagamento de fatura' : categoryMeta(state, t.category).label} · {longDate(t.date)}
+                      {isRefund(t) ? 'Estorno' : kindOf(t) === 'income' ? incomeLabel(t.category) : kindOf(t) === 'invoice_payment' ? 'Pagamento de fatura' : categoryMeta(state, t.category).label} · {longDate(t.date)}
                     </span>
                   </span>
-                  {kindOf(t) === 'income' ? (
-                    <span className="font-sat text-[15px] font-medium whitespace-nowrap text-esk-lime">{privateIncome(t.amount, hidden)}</span>
+                  {kindOf(t) === 'income' || isRefund(t) ? (
+                    <span className="font-sat text-[15px] font-medium whitespace-nowrap text-esk-lime">{privateIncome(Math.abs(t.amount), hidden)}</span>
                   ) : (
                     <span className="font-sat text-[15px] font-medium whitespace-nowrap text-esk-negative">{privateExpense(t.amount, hidden)}</span>
                   )}
@@ -214,7 +220,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
           onOpen={() => setConfirm(true)}
           onCancel={() => setConfirm(false)}
           label="Desfazer importação"
-          question={`Apagar ${plural(txs.length, 'lançamento', 'lançamentos')} ${statement ? 'deste extrato' : 'desta fatura'}?${restores ? ` A fatura do ${cardShort(card!)} volta para ${privateMoney(brl(inv.previousInvoice!), hidden)}.` : ''}`}
+          question={`Apagar ${plural(txs.length, 'lançamento', 'lançamentos')} ${statement ? 'deste extrato' : 'desta fatura'}?${restores ? ` A fatura do ${cardShort(card!)} volta para ${privateMoney(brl(inv.previousInvoice!), hidden)}.` : card ? ` O que foi somado sai da fatura do ${cardShort(card)}.` : ''}`}
           loading={pending === 'delete'}
           onConfirm={async () => {
             if (await run('delete', () => invoicesApi.remove(inv.id), () => dispatch({ type: 'undoInvoice', id: inv.id }), 'Importação desfeita', 'Não deu para desfazer. Tente de novo.')) close()

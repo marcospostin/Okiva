@@ -68,6 +68,8 @@ export interface Transaction {
   source: 'manual' | 'fatura'
   /** Imported invoice this expense came from (source 'fatura') */
   invoiceId?: string
+  /** Código do lançamento no arquivo do banco, para não importar duas vezes */
+  externalId?: string
 }
 
 /** An invoice file read by the AI and confirmed by the person. */
@@ -80,7 +82,7 @@ export interface InvoiceImport {
   total: number
   /** yyyy-mm-dd */
   importedAt: string
-  /** Card invoice before the import, restored when the import is undone */
+  /** null = a importação somou na fatura (ou é extrato). Com valor = importação antiga, que trocava a fatura pelo total */
   previousInvoice: number | null
   /** Extrato importado nesta conta (receitas, gastos e pagamentos de fatura). Nunca junto com cardId. */
   accountId?: string | null
@@ -125,6 +127,8 @@ export interface Card {
   limit: number
   /** Day of month the invoice is due */
   dueDay: number
+  /** Dia em que a fatura fecha (opcional): compras desse dia em diante vão para a próxima */
+  closingDay?: number
 }
 
 export interface Goal {

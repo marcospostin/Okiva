@@ -111,6 +111,7 @@ export const toTx = (r: Row<'transactions'>): Transaction => ({
   posted: r.posted,
   alreadyInInvoice: r.already_in_invoice || undefined,
   removedCard: r.removed_card ?? undefined,
+  externalId: r.external_id ?? undefined,
 })
 
 // Parcelas e recorrência não vão no insert/update comum: parcelas passam por save_installments
@@ -184,6 +185,7 @@ export const toCard = (r: Row<'cards'>): Card => ({
   reconciledBalance: r.reconciled_balance === null ? undefined : num(r.reconciled_balance),
   limit: num(r.limit),
   dueDay: r.due_day,
+  closingDay: r.closing_day ?? undefined,
 })
 
 export const toGoal = (r: Row<'goals'>): Goal => ({
@@ -400,6 +402,10 @@ export const sbInvoicesApi = {
       date: t.date,
       method_type: t.method.type,
       card_id: t.method.type === 'card' ? t.method.cardId : null,
+      external_id: t.externalId ?? null,
+      in_invoice: t.alreadyInInvoice ?? false,
+      // A tela já decidiu a categoria (loja variada fica sem, mesmo com regra)
+      skip_rules: true,
     }))
     const r = (await run(
       sb().rpc('import_invoice', {
@@ -408,13 +414,14 @@ export const sbInvoicesApi = {
         p_file_name: input.fileName,
         p_total: input.total,
         p_items: items,
+        p_sum: true,
         ...(input.ongoing?.length
-          ? { p_ongoing: input.ongoing.map((o) => ({ name: o.name, category: o.category, amount: o.amount, current: o.current, total: o.total, date: o.date })) }
+          ? { p_ongoing: input.ongoing.map((o) => ({ name: o.name, category: o.category, amount: o.amount, current: o.current, total: o.total, date: o.date, in_invoice: o.currentInInvoice ?? false, skip_rules: true })) }
           : {}),
       }),
     )) as unknown as ImportRpcResult
-    // Idempotência: a mesma fatura (cartão + arquivo + total) não entra duas vezes
-    if (r.duplicate) throw new ApiError('Esse arquivo já foi importado. Veja em Cartões → Arquivos importados.', 409)
+    // Idempotência: o mesmo lançamento do banco não entra duas vezes
+    if (r.duplicate) throw new ApiError('Esses lançamentos já foram importados. Veja em Cartões → Arquivos importados.', 409)
     return { invoice: toInvoice(r.invoice), transactions: r.transactions.map(toTx), card: r.card ? toCard(r.card) : null, cards: (r.cards ?? []).map(toCard) }
   },
   list: async () => {
@@ -434,7 +441,7 @@ export const sbCardsApi = {
       await run(
         sb()
           .from('cards')
-          .insert({ bank: input.bank ?? null, nickname: input.nickname, last4: input.last4, limit: input.limit, opening_invoice: input.openingInvoice, due_day: input.dueDay, color: input.color ?? 'gradient' })
+          .insert({ bank: input.bank ?? null, nickname: input.nickname, last4: input.last4, limit: input.limit, opening_invoice: input.openingInvoice, due_day: input.dueDay, closing_day: input.closingDay ?? null, color: input.color ?? 'gradient' })
           .select()
           .single(),
       ),
@@ -452,6 +459,7 @@ export const sbCardsApi = {
             limit: card.limit,
             opening_invoice: card.openingInvoice,
             due_day: card.dueDay,
+            closing_day: card.closingDay ?? null,
             color: card.color,
             reconciled_on: card.reconciledOn ?? null,
             reconciled_balance: card.reconciledBalance ?? null,

@@ -41,7 +41,7 @@ function textOf(state: AppState, t: Transaction) {
         : k === 'transfer'
           ? `transferencia mover guardar resgatar ${accountLabel(state, t.accountId)} ${accountLabel(state, t.transferAccountId)}`
           : k === 'adjustment'
-            ? 'ajuste conferencia conferir'
+            ? t.source === 'fatura' ? 'estorno devolucao' : 'ajuste conferencia conferir'
             : `gasto despesa saida`,
     k === 'expense' ? (t.category === null ? 'sem categoria' : categoryMeta(state, t.category).label) : '',
     methodLabel(state, t),

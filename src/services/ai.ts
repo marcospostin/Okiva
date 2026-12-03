@@ -5,7 +5,7 @@
  * backend deve devolver. Com `VITE_USE_MOCK=false` cada função chama a rota do servidor,
  * que fala com o provedor de IA (a chave nunca vai para o navegador):
  *
- *   POST /api/invoice    multipart (file)                      -> InvoiceResult
+ *   POST /api/invoice    multipart (PDF ou foto)                    -> InvoiceResult
  *   POST /api/assistant  { question, history, context }        -> AssistantReply
  *   POST /api/insight    { context }                           -> Insight
  *
@@ -13,8 +13,7 @@
  */
 import { isExpense } from '../lib/ledger'
 import { categoryMeta } from '../data/categories'
-import { today } from '../data/mock'
-import { brlShort, monthKey, monthName, toISO } from '../lib/format'
+import { brlShort, monthKey, monthName } from '../lib/format'
 import { balanceOf, cardShort, currentMonth, monthSummary, previousMonth, todayISO } from '../state/store'
 import { goalAverage } from '../lib/goals'
 import type { AppState, CategoryId } from '../types'
@@ -29,8 +28,8 @@ export interface InvoiceItem {
   subscription: boolean
   /** Compra parcelada ("GELADEIRA PARC 04/10"): parcela desta fatura e total */
   installment?: { number: number; total: number }
-  /** Extrato de conta: entrada (receita), saída (gasto) ou pagamento da fatura do cartão. Ausente = gasto. */
-  kind?: 'expense' | 'income' | 'invoice_payment'
+  /** Extrato de conta: entrada (receita), saída (gasto) ou pagamento da fatura do cartão. Fatura: refund = estorno. Ausente = gasto. */
+  kind?: 'expense' | 'income' | 'invoice_payment' | 'refund'
 }
 
 /** Para onde vão os lançamentos lidos: fatura de um cartão ou extrato de uma conta. */
@@ -151,98 +150,27 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /* ------------------------------------------------------------ invoice */
 
-// prettier-ignore
-// Linhas com categoria null imitam o que aparece em faturas reais e a IA não consegue identificar
-const SAMPLE: [string, CategoryId | null, number, boolean][] = [
-  ['Netflix', 'assinaturas', 55.9, true], ['Spotify', 'assinaturas', 21.9, true], ['iCloud', 'assinaturas', 14.9, true],
-  ['Amazon Prime', 'assinaturas', 19.9, true], ['YouTube Premium', 'assinaturas', 24.9, true], ['Disney+', 'assinaturas', 43.9, true],
-  ['iFood', 'alimentacao', 62.4, false], ['Padaria', 'alimentacao', 18.5, false], ['iFood', 'alimentacao', 48.9, false],
-  ['Mercado Dia', 'alimentacao', 96.3, false], ['Café', 'alimentacao', 14, false], ['Rappi', 'alimentacao', 55.7, false],
-  ['Hortifruti', 'alimentacao', 41.2, false], ['Uber', 'transporte', 23.8, false], ['99', 'transporte', 17.6, false],
-  ['Posto Shell', 'transporte', 80, false], ['Uber', 'transporte', 31.4, false], ['Estacionamento', 'transporte', 22, false],
-  ['Cinema', 'lazer', 64, false], ['Livraria', 'lazer', 42.9, false], ['Bar', 'lazer', 48.5, false],
-  ['Show', 'lazer', 60, false], ['Farmácia', 'saude', 46.8, false], ['Academia', 'saude', 59.9, false],
-  ['Drogaria', 'saude', 28.4, false], ['Loja de roupas', 'outros', 0, false], ['PAG*JOSEDASILVA', null, 35, false],
-  ['PIX QRS 4471-AB', null, 12.5, false], ['12.345.678/0001-90', null, 26, false], ['Pet shop', 'outros', 38.9, false],
-  ['Barbearia', 'outros', 45, false], ['Delivery farmácia', 'saude', 15.9, false], ['Sorveteria', 'alimentacao', 16, false],
-  ['EC *MP*LOJA3421', null, 20, false], ['GELADEIRA PARC 04/10', 'outros', 300, false], ['Tênis Esportivo 02/03', 'lazer', 159.9, false],
-]
-const INVOICE_TOTAL = 1743.9
-
-function buildItems(): InvoiceItem[] {
-  const known = SAMPLE.reduce((s, [, , a]) => s + a, 0)
-  return SAMPLE.map(([name, category, amount, subscription], i) => {
-    const t = today()
-    const d = new Date(t.getFullYear(), t.getMonth(), 1 + ((i * 3) % t.getDate()))
-    // The one zero-valued row absorbs the difference so items always add up to the total
-    const value = amount === 0 ? Math.round((INVOICE_TOTAL - known) * 100) / 100 : amount
-    return { name, category, amount: value, date: toISO(d), subscription }
-  })
-}
-
-/** Reads an OFX, CSV, PDF or photo. Mock: simulates upload + reading progress. */
+/** Lê PDF ou foto com IA, no servidor. OFX e CSV não passam por aqui: são lidos no aparelho (lib/importFile.ts). */
 export async function readInvoice(file: File, onProgress: (p: number) => void, signal?: AbortSignal, target: ImportTarget = 'card'): Promise<InvoiceResult> {
-  if (!USE_AI_MOCK) {
-    // Upload progress is not exposed by fetch; show steady steps while the server reads.
-    let p = 15
-    onProgress(p)
-    // Eases toward 90% while waiting; jumps to 100% when the server answers
-    const ticker = setInterval(() => {
-      p = Math.min(90, p + Math.max(1, (90 - p) * 0.12))
-      onProgress(Math.round(p))
-    }, 500)
-    try {
-      const body = new FormData()
-      body.append('file', file)
-      body.append('target', target)
-      const result = await request<InvoiceResult>('POST', '/api/invoice', body, { signal, timeoutMs: 60000 })
-      onProgress(100)
-      return result
-    } finally {
-      clearInterval(ticker)
-    }
+  if (USE_AI_MOCK) throw new ApiError('A leitura de PDF e foto ainda não está disponível. Use o arquivo OFX ou CSV do seu banco.', 501)
+  // Upload progress is not exposed by fetch; show steady steps while the server reads.
+  let p = 15
+  onProgress(p)
+  // Eases toward 90% while waiting; jumps to 100% when the server answers
+  const ticker = setInterval(() => {
+    p = Math.min(90, p + Math.max(1, (90 - p) * 0.12))
+    onProgress(Math.round(p))
+  }, 500)
+  try {
+    const body = new FormData()
+    body.append('file', file)
+    body.append('target', target)
+    const result = await request<InvoiceResult>('POST', '/api/invoice', body, { signal, timeoutMs: 60000 })
+    onProgress(100)
+    return result
+  } finally {
+    clearInterval(ticker)
   }
-  const steps = 24
-  for (let i = 1; i <= steps; i++) {
-    await sleep(110 + Math.random() * 90, signal)
-    onProgress(Math.round((i / steps) * 100))
-  }
-  if (target === 'account') {
-    const items = buildStatementItems()
-    return {
-      fileName: file.name,
-      kind: invoiceFileKind(file) ?? 'pdf',
-      total: Math.round(items.filter((i) => i.kind !== 'income').reduce((s, i) => s + i.amount, 0) * 100) / 100,
-      dueInDays: 0,
-      items,
-      statement: true,
-    }
-  }
-  return {
-    fileName: file.name,
-    kind: invoiceFileKind(file) ?? 'pdf',
-    total: INVOICE_TOTAL,
-    dueInDays: 8,
-    items: buildItems(),
-  }
-}
-
-// prettier-ignore
-/** Extrato de exemplo: entradas, saídas via Pix/débito e o pagamento da fatura do cartão. */
-const STATEMENT: [string, InvoiceItem['kind'], CategoryId | null, number, number][] = [
-  ['Salário ACME LTDA', 'income', 'receita_salario', 6500, 5], ['Pix recebido Maria S.', 'income', 'receita_outros', 120, 3],
-  ['Rendimento da conta', 'income', 'receita_rendimentos', 12.34, 1], ['Mercado Pão de Açúcar', 'expense', 'alimentacao', 342.18, 2],
-  ['Conta de luz Enel', 'expense', 'moradia', 128.07, 4], ['Uber', 'expense', 'transporte', 23.9, 6],
-  ['Farmácia São Paulo', 'expense', 'saude', 56.4, 7], ['PIX QRS 4471-AB', 'expense', null, 18.5, 8],
-  ['Pagamento de fatura cartão', 'invoice_payment', null, 1752.58, 9],
-]
-
-function buildStatementItems(): InvoiceItem[] {
-  const t = today()
-  return STATEMENT.map(([name, kind, category, amount, daysAgo]) => {
-    const d = new Date(t.getFullYear(), t.getMonth(), Math.max(1, t.getDate() - daysAgo))
-    return { name, kind, category, amount, date: toISO(d), subscription: false }
-  })
 }
 
 /* ---------------------------------------------------------- assistant */

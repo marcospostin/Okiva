@@ -4,6 +4,7 @@ import {
   adjustInvoice,
   anticipateInstallments,
   balanceEffect,
+  cardCycle,
   cardEffect,
   invoiceCredit,
   invoiceDue,
@@ -96,5 +97,32 @@ describe('parcelas', () => {
     expect(done.every((t) => t.date === TODAY && t.posted === true)).toBe(true)
     const total = Math.round(done.reduce((s, t) => s + t.amount, 0) * 100) / 100
     expect(total).toBe(189.99)
+  })
+})
+
+describe('fatura fechada e aberta', () => {
+  const card = (patch: Partial<Card>): Card => ({ id: 'c', nickname: 'C', last4: '1', color: 'gradient', limit: 1, invoice: 0, openingInvoice: 0, dueDay: 10, closingDay: 3, startedOn: '2026-01-01', ...patch })
+  const buy = (date: string, amount: number, patch: Partial<Transaction> = {}) => tx({ date, amount, method: { type: 'card', cardId: 'c' }, ...patch })
+  it('sem dia de fechamento não divide', () => expect(cardCycle(card({ closingDay: undefined }), [], TODAY)).toBeNull())
+  it('separa pelo fechamento: o dia dele já é da próxima', () => {
+    const txs = [buy('2026-12-02', 100), buy('2026-12-03', 30), buy('2026-12-04', 20)]
+    expect(cardCycle(card({ invoice: 150 }), txs, '2026-12-05')).toMatchObject({ closed: 100, closedDue: '2026-12-10', open: 50, closesOn: '2027-01-03', openDue: '2027-01-10' })
+    expect(cardCycle(card({ invoice: 100 }), txs.slice(0, 1), '2026-12-02')).toMatchObject({ closed: 0, open: 100, closesOn: '2026-12-03', openDue: '2026-12-10' })
+  })
+  it('pagamento abate da fechada primeiro, e crédito aparece na aberta', () => {
+    const txs = [buy('2026-11-20', 100), buy('2026-12-04', 50)]
+    expect(cardCycle(card({ invoice: 110 }), txs, '2026-12-05')).toMatchObject({ closed: 60, open: 50 })
+    expect(cardCycle(card({ invoice: 30 }), txs, '2026-12-05')).toMatchObject({ closed: 0, open: 30 })
+    expect(cardCycle(card({ invoice: -20 }), [], '2026-12-05')).toMatchObject({ closed: 0, open: -20 })
+  })
+  it('vencimento antes do fechamento no mês, e dia 31', () => {
+    expect(cardCycle(card({ closingDay: 28, dueDay: 5 }), [], '2026-12-30')).toMatchObject({ closedDue: '2027-01-05', closesOn: '2027-01-28' })
+    expect(cardCycle(card({ closingDay: 31, dueDay: 10 }), [], '2027-02-10')).toMatchObject({ closedDue: '2027-02-10', closesOn: '2027-02-28', openDue: '2027-03-10' })
+  })
+  it('estorno importado diminui a aberta; parcela futura não conta; valor inicial recente é da aberta', () => {
+    const txs = [buy('2026-12-04', 50), buy('2026-12-05', -10, { kind: 'adjustment', source: 'fatura' }), buy('2027-01-04', 99, { posted: false })]
+    expect(cardCycle(card({ invoice: 40 }), txs, '2026-12-05')).toMatchObject({ closed: 0, open: 40 })
+    expect(cardCycle(card({ invoice: 80, openingInvoice: 80, startedOn: '2026-12-20' }), [], '2026-12-20')).toMatchObject({ closed: 0, open: 80 })
+    expect(cardCycle(card({ invoice: 80, openingInvoice: 80, startedOn: '2026-12-05' }), [], '2026-12-05')).toMatchObject({ closed: 80, open: 0 })
   })
 })

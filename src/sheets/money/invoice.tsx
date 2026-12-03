@@ -6,12 +6,12 @@ import { Minus, Plus } from 'lucide-react'
 import { categoryIds, categoryMeta } from '../../data/categories'
 import { Chip, Field, inputClass, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
 import { brl, isValidDate, MIN_DATE, monthName, parseISO, privateMoney } from '../../lib/format'
-import { addMonths, anticipateInstallments, currentAlreadyInInvoice, futureCardInstallments, installmentGroup, invoiceCredit, invoiceDue, round2 } from '../../lib/ledger'
+import { addMonths, anticipateInstallments, cardCycle, currentAlreadyInInvoice, futureCardInstallments, installmentGroup, invoiceCredit, invoiceDue, round2 } from '../../lib/ledger'
 import { accountBalance, accountName, cardLabel, cardShort, ruleFor, todayISO, useStore } from '../../state/store'
 import { installmentsApi, transactionsApi } from '../../services/finance'
 import { useMutation } from '../../state/useMutation'
 import { useUI } from '../../state/ui'
-import type { CategoryId, Transaction } from '../../types'
+import type { Card, CategoryId, Transaction } from '../../types'
 import { AccountChips, ConfirmDelete, MAX_INSTALLMENTS, monthYearOf, useLast } from './common'
 
 export function AnticipateSheet({ close, group }: { close: () => void; group: string }) {
@@ -123,7 +123,10 @@ export function PayInvoiceSheet({ close, cardId, id }: { close: () => void; card
   const initialCard = existing?.method.type === 'card' ? existing.method.cardId : (cardId ?? state.cards[0]?.id ?? '')
   const [card, setCard] = useState(initialCard)
   const current = state.cards.find((c) => c.id === card)
-  const [amount, setAmount] = useState(existing?.amount ?? (current ? invoiceDue(current) : 0))
+  /** Com fechamento, sugere a fatura fechada; sem ela (ou já paga), o total */
+  const toPay = (c: Card) => cardCycle(c, state.transactions, today)?.closed || invoiceDue(c)
+  const cycle = current ? cardCycle(current, state.transactions, today) : null
+  const [amount, setAmount] = useState(existing?.amount ?? (current ? toPay(current) : 0))
   const [accountId, setAccountId] = useState(existing?.accountId ?? state.accounts[0]?.id ?? '')
   const [date, setDate] = useState(existing?.date ?? today)
   const [tries, setTries] = useState(0)
@@ -167,7 +170,7 @@ export function PayInvoiceSheet({ close, cardId, id }: { close: () => void; card
           <Field label="Cartão">
             <div className="flex flex-wrap gap-2">
               {state.cards.map((c) => (
-                <Chip key={c.id} active={card === c.id} onClick={() => { setCard(c.id); if (!existing) setAmount(invoiceDue(c)) }}>
+                <Chip key={c.id} active={card === c.id} onClick={() => { setCard(c.id); if (!existing) setAmount(toPay(c)) }}>
                   {cardShort(c)}
                 </Chip>
               ))}
@@ -179,7 +182,8 @@ export function PayInvoiceSheet({ close, cardId, id }: { close: () => void; card
         </Field>
         {current && !existing && extra <= 0 && (
           <p className="-mt-2 font-sat text-[13px] text-esk-muted">
-            Fatura atual: {privateMoney(brl(owed), hidden)}
+            {cycle && cycle.closed > 0 ? `Fechada: ${privateMoney(brl(cycle.closed), hidden)} · total do cartão: ` : 'Fatura atual: '}
+            {privateMoney(brl(owed), hidden)}
             {invoiceCredit(current) > 0 && ` · crédito de ${privateMoney(brl(invoiceCredit(current)), hidden)}`}
             {amount > 0 && amount < owed && ` · ficam ${privateMoney(brl(owed - amount), hidden)} em aberto`}
           </p>

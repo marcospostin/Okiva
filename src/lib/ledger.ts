@@ -324,3 +324,51 @@ export function processDueLocal(input: AppState, today: string): AppState {
 export const invoiceDue = (c: Pick<Card, 'invoice'>) => Math.max(0, c.invoice)
 /** Crédito do cartão: o que foi pago a mais e ainda não foi usado. */
 export const invoiceCredit = (c: Pick<Card, 'invoice'>) => Math.max(0, -c.invoice)
+
+/** Estorno importado da fatura: ajuste negativo no cartão (não é gasto nem receita). */
+export const isRefund = (t: Pick<Transaction, 'kind' | 'method' | 'source'>) => kindOf(t) === 'adjustment' && t.method.type === 'card' && t.source === 'fatura'
+
+/* ------------------------------------------------------- fatura fechada e aberta */
+
+/** Dia do mês, limitado ao último ("31" em fevereiro = 28 ou 29). `delta` anda meses. */
+function dayOf(iso: string, day: number, delta: number) {
+  const [y, m] = iso.split('-').map(Number)
+  const d = new Date(y, m - 1 + delta, 1)
+  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`
+}
+
+/** Primeiro vencimento depois de uma data. */
+const dueAfter = (iso: string, dueDay: number) => {
+  const same = dayOf(iso, dueDay, 0)
+  return same > iso ? same : dayOf(iso, dueDay, 1)
+}
+
+export interface CardCycle {
+  /** A pagar da fatura que já fechou (pagamentos abatem daqui primeiro) */
+  closed: number
+  closedDue: string
+  /** Acumulando para a próxima (negativo = crédito). closed + open = total do cartão */
+  open: number
+  closesOn: string
+  openDue: string
+}
+
+/** Divide a fatura em fechada e aberta. Só muda a divisão: o total continua sendo card.invoice. */
+export function cardCycle(card: Card, transactions: Transaction[], today: string): CardCycle | null {
+  if (!card.closingDay) return null
+  const thisMonth = dayOf(today, card.closingDay, 0)
+  const lastClose = thisMonth <= today ? thisMonth : dayOf(today, card.closingDay, -1)
+  const closesOn = thisMonth <= today ? dayOf(today, card.closingDay, 1) : thisMonth
+  const closedDue = dueAfter(lastClose, card.dueDay)
+  // Compra do dia do fechamento em diante é da próxima. Ajuste de conferência não tem compra: fica na fechada.
+  let open = transactions.reduce((sum, t) => {
+    if (t.date < lastClose || t.method.type !== 'card' || t.method.cardId !== card.id || t.alreadyInInvoice) return sum
+    if (kindOf(t) !== 'expense' && !isRefund(t)) return sum
+    return sum + (cardEffect(t, today)?.delta ?? 0)
+  }, 0)
+  // Valor inicial informado depois que a última fechada já venceu: é da aberta
+  if (card.startedOn && card.startedOn > closedDue) open += card.openingInvoice
+  const closed = Math.max(0, round2(card.invoice - open))
+  return { closed, closedDue, open: round2(card.invoice - closed), closesOn, openDue: dueAfter(closesOn, card.dueDay) }
+}

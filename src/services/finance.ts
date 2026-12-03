@@ -30,7 +30,7 @@ import { normalizeLabel } from '../data/categories'
 /* ------------------------------------------------------------------ DTOs */
 
 export type TransactionInput = Omit<Transaction, 'id'>
-export type CardInput = Pick<Card, 'bank' | 'nickname' | 'last4' | 'limit' | 'openingInvoice' | 'dueDay'> & { color?: Card['color'] }
+export type CardInput = Pick<Card, 'bank' | 'nickname' | 'last4' | 'limit' | 'openingInvoice' | 'dueDay' | 'closingDay'> & { color?: Card['color'] }
 export type GoalInput = Omit<Goal, 'id' | 'startedAt' | 'initialSaved' | 'deposited'> & { featured?: boolean }
 
 /** Movimento de meta, com sinal: depósito e rendimento positivos, retirada negativa. */
@@ -40,12 +40,12 @@ export interface ImportInvoiceInput {
   cardId: string | null
   /** Extrato de conta: os lançamentos entram nesta conta (cardId fica null) */
   accountId?: string | null
-  /** Total impresso na fatura; vira a fatura atual do cartão */
+  /** Total do arquivo, só para o histórico: a fatura do cartão é a soma dos lançamentos */
   total: number
   fileName: string
   items: TransactionInput[]
   /** Compras parceladas lidas na fatura (com cartão): criadas na mesma operação da importação */
-  ongoing?: Omit<OngoingInstallmentInput, 'cardId' | 'invoiceId' | 'currentInInvoice'>[]
+  ongoing?: Omit<OngoingInstallmentInput, 'cardId' | 'invoiceId'>[]
 }
 
 export interface ImportInvoiceResult {
@@ -116,7 +116,7 @@ const transactionsRest = {
 const invoicesRest = {
   /**
    * POST /api/invoices/import — grava os lançamentos confirmados.
-   * O servidor deve ser idempotente por (cardId, fileName, total) para evitar duplicatas.
+   * O servidor deve ser idempotente pelo código de cada lançamento (externalId) no mesmo destino.
    */
   import: (input: ImportInvoiceInput, currentCard: Card | null, importedAt: string, allCards: Card[] = []): Promise<ImportInvoiceResult> => {
     if (!USE_MOCK) return request('POST', '/api/invoices/import', input)
@@ -126,7 +126,7 @@ const invoicesRest = {
       fileName: input.fileName,
       total: input.total,
       importedAt,
-      previousInvoice: currentCard?.invoice ?? null,
+      previousInvoice: null,
       accountId: input.accountId ?? null,
     }
     // Pagamento de fatura lido no extrato abate a fatura do cartão escolhido
@@ -137,14 +137,16 @@ const invoicesRest = {
     const cards = allCards.filter((c) => paid.has(c.id)).map((c) => ({ ...c, invoice: round2(c.invoice - paid.get(c.id)!) }))
     const ongoing = currentCard
       ? (input.ongoing ?? []).flatMap((o) =>
-          buildOngoingInstallments({ ...o, cardId: currentCard.id, invoiceId: invoice.id, currentInInvoice: true }, currentCard, importedAt),
+          buildOngoingInstallments({ ...o, cardId: currentCard.id, invoiceId: invoice.id, currentInInvoice: o.currentInInvoice ?? false }, currentCard, importedAt),
         )
       : []
+    const transactions = [...input.items.map((t) => ({ ...t, id: uid(), invoiceId: invoice.id })), ...ongoing]
     return mock(
       {
         invoice,
-        transactions: [...input.items.map((t) => ({ ...t, id: uid(), invoiceId: invoice.id })), ...ongoing],
-        card: currentCard ? { ...currentCard, invoice: input.total } : null,
+        transactions,
+        // Cada compra nova soma na fatura; estorno diminui
+        card: currentCard ? transactions.reduce((cs, t) => adjustInvoice(cs, t, 1, importedAt), [currentCard])[0] : null,
         cards,
       },
       500,

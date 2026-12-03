@@ -1,8 +1,8 @@
 import { FileText } from 'lucide-react'
 import { Asset } from '../components/icons'
 import { EmptyState, LinkButton, ListPanel, ListRow, Page, PrimaryButton, ProgressBar, RoundButton, ScreenHeader, SectionHeader } from '../components/ui'
-import { brl, brlShort, longDate, pct, privateMoney } from '../lib/format'
-import { invoiceCredit, invoiceDue } from '../lib/ledger'
+import { brl, brlShort, longDate, parseISO, pct, privateMoney, relativeDay } from '../lib/format'
+import { cardCycle, invoiceCredit, invoiceDue } from '../lib/ledger'
 import { cardsApi } from '../services/finance'
 import { accountLabel, cardShort, daysUntilDue, todayISO, useStore } from '../state/store'
 import { useUI } from '../state/ui'
@@ -16,7 +16,7 @@ const CARD_BG: Record<Card['color'], string> = {
 /** Colors follow stack position (front first), so neighbours never share a color. */
 const STACK_COLORS: Card['color'][] = ['gradient', 'lilac', 'offwhite']
 const CARD_H = 214
-const dueLabel = (d: number) => (d === 0 ? 'Vence hoje' : `Vence em ${d} ${d === 1 ? 'dia' : 'dias'}`)
+const dueLabel = (d: number) => (d < 0 ? `Venceu há ${-d} ${d === -1 ? 'dia' : 'dias'}` : d === 0 ? 'Vence hoje' : `Vence em ${d} ${d === 1 ? 'dia' : 'dias'}`)
 const OFFSET = 46
 
 export default function Cards() {
@@ -36,7 +36,10 @@ export default function Cards() {
   const committed = front ? invoiceDue(front) + future : 0
   const limit = front ? front.limit + credit : 0
   const used = front ? pct(committed, limit) : 0
-  const upcoming = [...state.cards].sort((a, b) => daysUntilDue(a) - daysUntilDue(b))
+  const cycleOf = (c: Card) => cardCycle(c, state.transactions, todayISO())
+  const until = (c: Card) => daysUntilDue(c, state.transactions)
+  const frontCycle = front ? cycleOf(front) : null
+  const upcoming = [...state.cards].sort((a, b) => until(a) - until(b))
 
   const addCard = (
     <RoundButton label="Novo cartão" onClick={() => openSheet({ type: 'card' })}>
@@ -81,6 +84,8 @@ export default function Cards() {
                 >
                   {ordered.map((c, i) => {
                     const isFront = i === ordered.length - 1
+                    const cycle = isFront ? frontCycle : null
+                    const closed = !!cycle && cycle.closed > 0
                     return (
                       <div
                         key={c.id}
@@ -94,11 +99,11 @@ export default function Cards() {
                         {isFront && (
                           <div className="mt-auto animate-fade-in">
                             <p className="flex items-baseline justify-between gap-3 font-sat text-[15px] font-medium">
-                              <span>Fatura atual</span>
-                              <span className="text-[13px] opacity-70">{dueLabel(daysUntilDue(c))}</span>
+                              <span>{!cycle ? 'Fatura atual' : closed ? 'Fatura fechada' : 'Fatura aberta'}</span>
+                              <span className="text-[13px] opacity-70">{cycle && !closed ? `Fecha em ${relativeDay(cycle.closesOn, parseISO(todayISO()))}` : dueLabel(until(c))}</span>
                             </p>
                             <p className="pt-[6px] font-sat text-[46px] leading-[46px] font-medium tracking-[-2.07px] whitespace-nowrap">
-                              {privateMoney(brlShort(invoiceDue(c)), hidden)}
+                              {privateMoney(brlShort(closed ? cycle!.closed : invoiceDue(c)), hidden)}
                             </p>
                           </div>
                         )}
@@ -109,6 +114,18 @@ export default function Cards() {
               </div>
 
               <div className="pt-[22px]">
+                {frontCycle && frontCycle.closed > 0 && (
+                  <dl className="mb-5 flex flex-col gap-2 rounded-[18px] bg-esk-surface px-4 py-3 font-sat text-[14px]">
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-esk-muted">Fatura aberta · fecha {relativeDay(frontCycle.closesOn, parseISO(todayISO()))}</dt>
+                      <dd className="font-medium whitespace-nowrap text-white">{privateMoney(brl(frontCycle.open), hidden)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-esk-muted">Total do cartão</dt>
+                      <dd className="font-medium whitespace-nowrap text-white">{privateMoney(brl(front.invoice), hidden)}</dd>
+                    </div>
+                  </dl>
+                )}
                 <div className="flex items-start justify-between font-sat text-[15px]">
                   <span className="text-esk-muted">Limite usado</span>
                   <span className="font-medium text-white">{used}%</span>
@@ -144,7 +161,7 @@ export default function Cards() {
               <SectionHeader title="Próximas faturas" />
               <ListPanel>
                 {upcoming.map((c, i) => {
-                  const d = daysUntilDue(c)
+                  const cycle = cycleOf(c)
                   return (
                     <ListRow
                       key={c.id}
@@ -152,22 +169,20 @@ export default function Cards() {
                       onClick={() => openSheet({ type: 'card', id: c.id })}
                       icon={<Asset name="04670.svg" size={20} />}
                       title={cardShort(c)}
-                      subtitle={dueLabel(d)}
-                      value={invoiceCredit(c) > 0 ? `Crédito ${privateMoney(brlShort(invoiceCredit(c)), hidden)}` : privateMoney(brlShort(c.invoice), hidden)}
+                      subtitle={`${cycle ? (cycle.closed > 0 ? 'Fechada · ' : 'Aberta · ') : ''}${dueLabel(until(c))}`}
+                      value={invoiceCredit(c) > 0 ? `Crédito ${privateMoney(brlShort(invoiceCredit(c)), hidden)}` : privateMoney(brlShort(cycle && cycle.closed > 0 ? cycle.closed : c.invoice), hidden)}
                     />
                   )
                 })}
               </ListPanel>
               <p className="px-1 font-sat text-[13px] text-esk-subtle">
-                {state.stage === 2
-                  ? 'Valores digitados por você ou preenchidos pela leitura da fatura.'
-                  : 'Valores digitados por você. Toque para ajustar.'}
+                A fatura é o que já havia antes do Okiva mais os gastos do cartão, menos os pagamentos.
               </p>
             </div>
           </div>
         )}
 
-        {/* History of invoices read by the AI: open one to see its expenses or undo the import */}
+        {/* History of imported files: open one to see its expenses or undo the import */}
         {state.invoices.length > 0 && (
           <section aria-label="Arquivos importados" className="flex flex-col gap-3 pt-10 wide:max-w-[calc(50%-24px)] md:pt-12">
             <h3 className="font-sat text-[17px] font-medium text-esk-muted">Arquivos importados</h3>

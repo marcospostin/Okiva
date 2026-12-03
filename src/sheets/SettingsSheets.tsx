@@ -103,7 +103,7 @@ export function ProfileSheet({ close }: { close: () => void }) {
 /* -------------------------------------------------------------- Plano */
 
 const PLUS_BENEFITS = [
-  { title: 'Leitura de fatura com IA', text: 'Envie o PDF ou a foto e os gastos entram sozinhos, já categorizados.' },
+  { title: 'Importar fatura e extrato', text: 'Envie o OFX ou CSV do banco. O Okiva compara com o que você já tem e você confirma.' },
   { title: 'Assistente financeiro', text: 'Pergunte sobre gastos, cartões e metas e receba respostas com os seus números.' },
   { title: 'Dicas para suas metas', text: 'Sugestões de onde economizar para chegar antes.' },
 ]

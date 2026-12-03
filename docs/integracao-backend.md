@@ -71,7 +71,7 @@ Regra de negócio: gasto no cartão soma na fatura do cartão (editar/apagar des
 - `DELETE /api/invoices/:id` apaga os lançamentos com esse `invoiceId` e devolve `previousInvoice` ao cartão.
 
 - `/api/invoice` pode levar até 60 s (timeout do front). Leitura com IA de visão no servidor.
-- `/api/invoices/import` deve ser **idempotente** por `(cardId, fileName, total)`: o front já avisa duplicata, mas o servidor é a garantia.
+- `/api/invoices/import` deve ser **idempotente** por lançamento (`externalId` no mesmo cartão ou conta): o front já separa os repetidos, mas o servidor é a garantia. A fatura do cartão é sempre a soma: cada compra nova aumenta e cada estorno (ajuste negativo) diminui; `alreadyInInvoice` marca o que já estava no valor informado. OFX e CSV são lidos no aparelho (`src/lib/importFile.ts`); só PDF e foto vão para `/api/invoice`.
 - O `total` lido substitui a fatura atual do cartão.
 
 ### Cartões

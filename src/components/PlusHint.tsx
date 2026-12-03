@@ -110,6 +110,6 @@ export function LockBadge({ className }: { className?: string }) {
 }
 
 export const PLUS_PITCH = {
-  invoice: 'Envie a fatura do cartão ou o extrato da conta (OFX, PDF ou foto) e a IA lança tudo para você.',
+  invoice: 'Envie a fatura do cartão ou o extrato da conta (OFX ou CSV): o Okiva lê, evita repetidos e você confirma.',
   assistant: 'Pergunte sobre seus gastos e metas e receba respostas com os seus números.',
 }

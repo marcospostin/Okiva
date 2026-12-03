@@ -4,10 +4,10 @@ import { normalizeLabel, SUGGESTED_CATEGORIES } from '../data/categories'
 import { savePrefs } from '../services/supabaseApi'
 import { DEMO_USER, initialState, today } from '../data/mock'
 import { restoreSession, sessionEmail, signOut } from '../services/auth'
-import { monthKey, toISO, shiftMonth, byDateDesc, daysLeftIn } from '../lib/format'
+import { monthKey, toISO, shiftMonth, byDateDesc, daysLeftIn, parseISO } from '../lib/format'
 import { cardLabel } from '../lib/labels'
 import { applyMoves, isSoleTransfer } from '../lib/goals'
-import { accountEffect, adjustInvoice, balanceEffect, ensureAccounts, isExpense, kindOf, processDueLocal, round2 } from '../lib/ledger'
+import { accountEffect, adjustInvoice, balanceEffect, cardCycle, ensureAccounts, isExpense, kindOf, processDueLocal, round2 } from '../lib/ledger'
 import type { Account, AppState, Budget, CapAlert, Card, CategoryId, CategoryRule, CustomCategory, Goal, GoalDeposit, InvoiceImport, NotificationPrefs, Recurrence, Stage, Transaction, User } from '../types'
 
 /** Each account keeps its own data: okiva:data:<email> */
@@ -210,7 +210,7 @@ function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         transactions: [...action.txs, ...state.transactions],
-        // The invoice read by the AI replaces the typed invoice value
+        // A fatura já vem somada (compras novas menos estornos)
         cards: state.cards.map((c) => (card && c.id === card.id ? card : (action.cards?.find((x) => x.id === c.id) ?? c))),
         invoices: [action.invoice, ...state.invoices],
       }
@@ -218,19 +218,15 @@ function reducer(state: AppState, action: Action): AppState {
     case 'undoInvoice': {
       const inv = state.invoices.find((i) => i.id === action.id)
       if (!inv) return state
-      // Pagamentos de fatura que vieram de um extrato voltam para a fatura do cartão
-      const paidBack = new Map<string, number>()
-      for (const t of state.transactions) {
-        if (t.invoiceId === inv.id && kindOf(t) === 'invoice_payment' && t.method.type === 'card') paidBack.set(t.method.cardId, (paidBack.get(t.method.cardId) ?? 0) + t.amount)
-      }
+      // Importação que somou (ou extrato): tira da fatura o que ela pôs e devolve os pagamentos.
+      // Importação antiga trocava a fatura pelo total: desfaz só essa diferença.
+      const undone =
+        inv.previousInvoice === null ? state.transactions.filter((t) => t.invoiceId === inv.id).reduce((cs, t) => invoiceOf(cs, t, -1), state.cards) : state.cards
       return {
         ...state,
         ...dropMovesOf(state, (t) => t.invoiceId === inv.id),
         transactions: state.transactions.filter((t) => t.invoiceId !== inv.id),
-        // Desfaz só o que a importação mudou (total − fatura de antes), sem apagar o que entrou depois
-        cards: state.cards
-          .map((c) => (paidBack.has(c.id) ? { ...c, invoice: round2(c.invoice + paidBack.get(c.id)!) } : c))
-          .map((c) =>
+        cards: undone.map((c) =>
             c.id === inv.cardId && inv.previousInvoice !== null ? { ...c, invoice: round2(c.invoice - (inv.total - inv.previousInvoice)) } : c,
           ),
         invoices: state.invoices.filter((i) => i.id !== inv.id),
@@ -671,8 +667,11 @@ export function daysLeftInMonth() {
 /** Vencimento no mês: dia 31 em mês de 30 dias (ou 29/30 em fevereiro) cai no último dia. */
 const dueIn = (year: number, month: number, day: number) => new Date(year, month, Math.min(day, new Date(year, month + 1, 0).getDate()))
 
-export function daysUntilDue(card: Card) {
+export function daysUntilDue(card: Card, transactions: Transaction[]) {
   const t = today()
+  // Com dia de fechamento: o vencimento da fatura fechada (negativo = já venceu) ou, se ela está paga, o da aberta
+  const cycle = cardCycle(card, transactions, todayISO())
+  if (cycle) return Math.round((+parseISO(cycle.closed > 0 ? cycle.closedDue : cycle.openDue) - +t) / 864e5)
   let due = dueIn(t.getFullYear(), t.getMonth(), card.dueDay)
   if (due < t) due = dueIn(t.getFullYear(), t.getMonth() + 1, card.dueDay)
   return Math.round((+due - +t) / 864e5)

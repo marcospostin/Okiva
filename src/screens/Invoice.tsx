@@ -1,24 +1,44 @@
 import { ArrowDownLeft, Camera, Check, CreditCard, Landmark, Lightbulb } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { categoryIds, categoryMeta, hasCategory } from '../data/categories'
 import type { CategoryId } from '../types'
 import { Asset, CategoryRowIcon } from '../components/icons'
 import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListRow, Page, PrimaryButton, ProgressBar, RoundButton, ScreenHeader, SectionHeader } from '../components/ui'
-import { brl, brlShort, monthKey, privateMoney } from '../lib/format'
+import { today } from '../data/mock'
+import { brl, brlShort, longDate, privateMoney, relativeDay, uid } from '../lib/format'
+import { decodeText, ImportFileError, parseCsv, parseOfx, readCsvTable, rememberedMapping, rememberMapping, sampleOfx, toFileItems, type CsvMapping, type CsvTable, type FileItem, type FileReading, type ParsedFile } from '../lib/importFile'
+import { categoryGuesser, matchItems, type CategoryGuess, type Match } from '../lib/importMatch'
 import { INCOME_SOURCES, isIncomeSource } from '../lib/ledger'
 import { invoiceFileKind, readInvoice, withInstallments, type InvoiceFileKind, type InvoiceItem, type InvoiceResult } from '../services/ai'
 import { DemoNotice } from '../components/DemoNotice'
 import { invoicesApi, type TransactionInput } from '../services/finance'
-import { errorMessage } from '../services/http'
-import { accountLabel, cardLabel, cardShort, currentMonth, ruleFor, todayISO, useStore } from '../state/store'
+import { errorMessage, USE_AI_MOCK, USE_MOCK } from '../services/http'
+import { accountLabel, cardLabel, cardShort, todayISO, useStore } from '../state/store'
 import { useMutation } from '../state/useMutation'
 import { useUI } from '../state/ui'
 
-type Phase = { name: 'pick' } | { name: 'reading'; file: File; progress: number } | { name: 'found'; result: InvoiceResult }
+/** Arquivo lido e já comparado com o Okiva. A decisão de grupo é tomada uma vez, na leitura. */
+interface Found extends Omit<InvoiceResult, 'items'> {
+  items: FileItem[]
+  matches: Match[]
+  guesses: CategoryGuess[]
+  payments: FileReading['payments']
+  unread: number
+  warning?: string
+}
+type Phase =
+  | { name: 'pick' }
+  | { name: 'reading'; file: File; progress: number }
+  | { name: 'columns'; file: File; table: CsvTable }
+  | { name: 'found'; result: Found }
+
+type Group = 'need' | 'new' | 'have'
+/** Quantos aparecem antes do "Ver mais" em cada grupo */
+const FIRST = 8
 
 const MAX_MB = 20
 /** OFX primeiro: é o formato que traz os dados exatos do banco. */
-const FILE_ACCEPT = '.ofx,.qfx,.csv,.pdf,application/x-ofx,text/csv,application/pdf'
+const FILE_ACCEPT = USE_AI_MOCK ? '.ofx,.qfx,.csv,application/x-ofx,text/csv' : '.ofx,.qfx,.csv,.pdf,application/x-ofx,text/csv,application/pdf'
 const KIND_LABEL: Record<InvoiceFileKind, string> = { ofx: 'OFX', csv: 'CSV', pdf: 'PDF', photo: 'Foto' }
 const kindOfItem = (it: InvoiceItem) => it.kind ?? 'expense'
 
@@ -29,7 +49,9 @@ export default function Invoice() {
   const [phase, setPhase] = useState<Phase>({ name: 'pick' })
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<number>>(new Set())
-  const [showAll, setShowAll] = useState(false)
+  const [expanded, setExpanded] = useState<Set<Group>>(new Set())
+  /** Compras de antes do valor informado da fatura: já estavam nele? null = ainda não respondeu */
+  const [counted, setCounted] = useState<boolean | null>(null)
   /** Category corrections made by the person before confirming (null = deixar sem categoria) */
   const [cats, setCats] = useState<Record<number, CategoryId | null>>({})
   /** Destino escolhido antes de enviar: "card:<id>" (fatura) ou "account:<id>" (extrato) */
@@ -40,6 +62,10 @@ export default function Invoice() {
   /** Pagamento de fatura lido no extrato: de qual cartão (índice do item → id do cartão) */
   const [payCards, setPayCards] = useState<Record<number, string>>({})
   const hidden = state.hideBalance
+  const card = state.cards.find((c) => c.id === cardId) ?? null
+  /** Último dia em que a pessoa informou a fatura: cadastro do cartão, conferência ou importação antiga (que trocava o total) */
+  const base = card ? [card.startedOn ?? '', card.reconciledOn ?? '', ...state.invoices.filter((i) => i.cardId === card.id && i.previousInvoice !== null).map((i) => i.importedAt)].sort().pop()! : ''
+  const isBefore = (it: Pick<FileItem, 'date'>) => !!base && it.date <= base
   const fileInput = useRef<HTMLInputElement>(null)
   const photoInput = useRef<HTMLInputElement>(null)
   const abort = useRef<AbortController | null>(null)
@@ -48,7 +74,8 @@ export default function Invoice() {
 
   async function start(file: File | undefined) {
     if (!file) return
-    if (!invoiceFileKind(file)) return setError('Envie um arquivo OFX, CSV ou PDF, ou uma foto (JPG, PNG, HEIC).')
+    const type = invoiceFileKind(file)
+    if (!type) return setError(USE_AI_MOCK ? 'Envie um arquivo OFX ou CSV do seu banco.' : 'Envie um arquivo OFX, CSV ou PDF, ou uma foto (JPG, PNG, HEIC).')
     if (file.size > MAX_MB * 1024 * 1024) return setError(`O arquivo passa de ${MAX_MB} MB.`)
     setError(null)
     abort.current?.abort()
@@ -56,23 +83,63 @@ export default function Invoice() {
     abort.current = ctrl
     setPhase({ name: 'reading', file, progress: 0 })
     try {
-      const raw = await readInvoice(file, (progress) => setPhase({ name: 'reading', file, progress }), ctrl.signal, destType)
-      // Compras parceladas ("PARC 04/10"): o Okiva lança as próximas parcelas sozinho
-      const result = { ...raw, items: withInstallments(raw.items) }
-      setSelected(new Set(result.items.map((_, i) => i)))
-      setCats({})
-      setPayCards({})
-      setShowAll(false)
-      setPhase({ name: 'found', result })
-    } catch (e) {
-      if ((e as Error).name !== 'AbortError') {
-        setError(errorMessage(e, 'Não conseguimos ler esse arquivo. Tente o OFX ou o PDF.'))
-        setPhase({ name: 'pick' })
+      if (type === 'ofx' || type === 'csv') {
+        // OFX e CSV são lidos aqui mesmo: o arquivo não sai do aparelho
+        const text = decodeText(await file.arrayBuffer())
+        if (ctrl.signal.aborted) return
+        if (type === 'ofx') return finish(file, parseOfx(text, todayISO()))
+        const table = readCsvTable(text)
+        const map = rememberedMapping(table) ?? table.guess
+        if (map) return finish(file, parseCsv(table, map, todayISO()))
+        return setPhase({ name: 'columns', file, table })
       }
+      const raw = await readInvoice(file, (progress) => setPhase({ name: 'reading', file, progress }), ctrl.signal, destType)
+      const items = withInstallments(raw.items).map(
+        (it, i): FileItem => ({ ...it, fileDate: it.date, externalId: `ia:${it.date}:${Math.round(it.amount * 100)}:${it.name.slice(0, 60)}:${raw.items.slice(0, i).filter((x) => x.date === it.date && x.amount === it.amount && x.name === it.name).length + 1}` }),
+      )
+      show({ ...raw, items, payments: [], unread: 0 })
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') fail(e)
     }
   }
 
-  const pickAgain = () => (phase.name === 'reading' && invoiceFileKind(phase.file) === 'photo' ? photoInput : fileInput).current?.click()
+  function fail(e: unknown) {
+    setError(e instanceof ImportFileError ? e.message : errorMessage(e, 'Não conseguimos ler esse arquivo. Tente exportar de novo no banco.'))
+    setPhase({ name: 'pick' })
+  }
+
+  function finish(file: File, parsed: ParsedFile) {
+    const reading = toFileItems(parsed, destType, todayISO())
+    show({ fileName: file.name.slice(0, 200), kind: invoiceFileKind(file) ?? 'ofx', dueInDays: 0, statement: destType === 'account', ...reading })
+  }
+
+  /** Compara com o que já está no Okiva e abre a revisão */
+  function show(r: Omit<Found, 'matches' | 'guesses'>) {
+    const matches = matchItems(r.items, state.transactions, { cardId: cardId || undefined, accountId: accountId || undefined })
+    const guess = categoryGuesser(state)
+    setSelected(new Set(r.items.flatMap((it, i) => (matches[i].status === 'new' && !it.ownTransfer && !it.unsureCredit ? [i] : []))))
+    // Com valor inicial ou conferência, o normal é já estar lá; com zero, só a pessoa sabe
+    setCounted(card && (card.openingInvoice > 0 || base > (card.startedOn ?? '')) ? true : null)
+    setCats({})
+    setPayCards({})
+    setExpanded(new Set())
+    setPhase({ name: 'found', result: { ...r, matches, guesses: r.items.map((it) => guess(it.name)) } })
+  }
+
+  function useColumns(map: CsvMapping) {
+    if (phase.name !== 'columns') return
+    try {
+      const parsed = parseCsv(phase.table, map, todayISO())
+      if (parsed.lines.length === 0) return setError('Com essas colunas não deu para ler data e valor. Confira as escolhas.')
+      setError(null)
+      finish(phase.file, parsed)
+      rememberMapping(phase.table, map)
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  const pickAgain = () => (phase.name === 'found' && phase.result.kind === 'photo' ? photoInput : fileInput).current?.click()
 
   /** Cartão do pagamento de fatura: o escolhido, senão o cartão cujo banco aparece no nome, senão o primeiro */
   const payCardOf = (i: number, it: InvoiceItem) =>
@@ -83,10 +150,9 @@ export default function Invoice() {
     const result = phase.result
     if (result.statement && accountId) return confirmStatement(result)
     const items = result.items
-      .map((it, i) => ({ ...it, category: categoryOf(i) }))
+      .map((it, i) => ({ ...it, category: categoryOf(i), externalId: idOf(i) }))
       .filter((_, i) => selected.has(i))
-    const toSort = items.filter((it) => it.category === null).length
-    const card = state.cards.find((c) => c.id === cardId) ?? null
+    const toSort = items.filter((it) => it.category === null && kindOfItem(it) === 'expense').length
     // Com cartão, compra parcelada vira "em andamento": a parcela desta fatura (já no total lido)
     // e as próximas, uma por mês. Sem cartão, entra como lançamento comum.
     const parceladas = card ? items.filter((it) => it.installment) : []
@@ -101,12 +167,16 @@ export default function Invoice() {
             total: result.total,
             fileName: result.fileName,
             items: comuns.map((it) => ({
+              // Estorno diminui a fatura e não é gasto nem receita
+              kind: kindOfItem(it) === 'refund' ? ('adjustment' as const) : ('expense' as const),
               name: it.name,
-              category: it.category,
-              amount: it.amount,
+              category: kindOfItem(it) === 'refund' ? null : it.category,
+              amount: kindOfItem(it) === 'refund' ? -it.amount : it.amount,
+              alreadyInInvoice: (!!card && isBefore(it) && counted === true) || undefined,
               date: it.date,
               method: card ? { type: 'card', cardId: card.id } : { type: 'pix' },
               source: 'fatura',
+              externalId: it.externalId,
             })),
             ongoing: parceladas.map((it) => ({
               name: it.name,
@@ -115,6 +185,7 @@ export default function Invoice() {
               current: it.installment!.number,
               total: it.installment!.total,
               date: it.date,
+              currentInInvoice: isBefore(it) && counted === true,
             })),
           },
           card,
@@ -133,17 +204,17 @@ export default function Invoice() {
   }
 
   /** Extrato de conta: entradas viram receitas, saídas viram gastos da conta e o pagamento abate a fatura do cartão */
-  async function confirmStatement(result: InvoiceResult) {
+  async function confirmStatement(result: Found) {
     const chosen = result.items.map((it, i) => ({ it, i })).filter(({ i }) => selected.has(i))
     const items: TransactionInput[] = chosen.map(({ it, i }) => {
       const k = kindOfItem(it)
       const payCard = k === 'invoice_payment' ? payCardOf(i, it) : ''
       // Sem cartão cadastrado, o pagamento de fatura entra como gasto comum ("outros")
       if (k === 'invoice_payment' && payCard)
-        return { kind: 'invoice_payment', name: it.name, category: 'outros', amount: it.amount, date: it.date, method: { type: 'card', cardId: payCard }, accountId, source: 'fatura' }
+        return { kind: 'invoice_payment', name: it.name, category: 'outros', amount: it.amount, date: it.date, method: { type: 'card', cardId: payCard }, accountId, source: 'fatura', externalId: idOf(i) }
       if (k === 'income')
-        return { kind: 'income', name: it.name, category: categoryOf(i) ?? 'receita_outros', amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura' }
-      return { kind: 'expense', name: it.name, category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura' }
+        return { kind: 'income', name: it.name, category: categoryOf(i) ?? 'receita_outros', amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
+      return { kind: 'expense', name: it.name, category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
     })
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
     const outflow = Math.round(items.filter((t) => t.kind !== 'income').reduce((s, t) => s + t.amount, 0) * 100) / 100
@@ -158,48 +229,47 @@ export default function Invoice() {
   }
 
   const found = phase.name === 'found' ? phase.result : null
-  /** Categoria da IA (se a pessoa ainda tem), senão a regra aprendida pelo nome, senão sem categoria */
-  const aiCategory = (i: number): CategoryId | null => {
+  /** Marcado mesmo já estando no Okiva: a pessoa quer de novo, então entra com outro código */
+  const idOf = (i: number) => (found?.matches[i].status === 'imported' ? `${found.items[i].externalId}:${uid()}` : found?.items[i].externalId)
+  /** Categoria que veio da leitura, da regra ou do histórico. Loja variada fica sem. */
+  const autoCategory = (i: number): CategoryId | null => {
     const it = found?.items[i]
     if (!it) return null
-    if (kindOfItem(it) === 'invoice_payment') return 'outros'
+    if (kindOfItem(it) === 'invoice_payment' || kindOfItem(it) === 'refund') return 'outros'
     if (kindOfItem(it) === 'income') return it.category && isIncomeSource(it.category) ? it.category : 'receita_outros'
-    if (it.category && hasCategory(state, it.category)) return it.category
-    return ruleFor(state, it.name) ?? null
+    const guess = found.guesses[i]
+    if (guess.category || guess.certainty === 'mixed') return guess.category
+    return it.category && hasCategory(state, it.category) ? it.category : null
   }
-  const categoryOf = (i: number): CategoryId | null => (i in cats ? cats[i] : aiCategory(i))
-  const learned = (i: number) => !(i in cats) && !!found && kindOfItem(found.items[i]) === 'expense' && !found.items[i].category && aiCategory(i) !== null
-  // Sem categoria primeiro, para ninguém deixar passar. A ordem é decidida uma vez, quando a leitura
-  // chega: classificar um item não o faz pular de lugar (antes o próximo toque caía no item errado).
-  const order = useMemo(
-    () => (found ? found.items.map((_, i) => i).sort((a, b) => Number(aiCategory(b) === null) - Number(aiCategory(a) === null)) : []),
+  const categoryOf = (i: number): CategoryId | null => (i in cats ? cats[i] : autoCategory(i))
+  // Grupos decididos uma vez, quando a leitura chega: classificar um item não o faz pular de lugar
+  const groups = useMemo(() => {
+    const g: Record<Group, number[]> = { need: [], new: [], have: [] }
+    found?.items.forEach((it, i) => {
+      const status = found.matches[i].status
+      g[status === 'imported' ? 'have' : status === 'similar' || it.ownTransfer || it.unsureCredit || autoCategory(i) === null ? 'need' : 'new'].push(i)
+    })
+    return g
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [found],
-  )
-  const pendingItems = order.filter((i) => categoryOf(i) === null).length
+  }, [found])
+  const pendingItems = found ? found.items.filter((_, i) => selected.has(i) && categoryOf(i) === null).length : 0
   const progress = phase.name === 'reading' ? phase.progress : found ? 100 : 0
-  const fileName = phase.name === 'reading' ? phase.file.name : found?.fileName
-  const kind = KIND_LABEL[(phase.name === 'reading' ? invoiceFileKind(phase.file) : found?.kind) ?? 'pdf']
+  const fileName = phase.name === 'reading' || phase.name === 'columns' ? phase.file.name : found?.fileName
+  const kind = KIND_LABEL[(phase.name === 'reading' || phase.name === 'columns' ? invoiceFileKind(phase.file) : found?.kind) ?? 'pdf']
   const selectedItems = found ? found.items.filter((_, i) => selected.has(i)) : []
-  const signed = (it: InvoiceItem) => (kindOfItem(it) === 'income' ? it.amount : -it.amount)
+  const signed = (it: InvoiceItem) => (kindOfItem(it) === 'income' || kindOfItem(it) === 'refund' ? it.amount : -it.amount)
   const statement = !!found?.statement
   // Fatura: soma das compras. Extrato: entradas − saídas (pode ser negativo)
-  const selectedTotal = statement ? selectedItems.reduce((s, it) => s + signed(it), 0) : selectedItems.reduce((s, it) => s + it.amount, 0)
+  const selectedNet = selectedItems.reduce((s, it) => s + signed(it), 0)
+  // "0 - x" evita o -0, que apareceria como "-R$ 0,00".
+  const selectedTotal = statement ? selectedNet : 0 - selectedNet
+  const beforeBase = card ? selectedItems.filter(isBefore) : []
+  const delta = -selectedItems.filter((it) => !(counted === true && isBefore(it))).reduce((s, it) => s + signed(it), 0)
   const incomes = found ? found.items.filter((it) => kindOfItem(it) === 'income').length : 0
   const net = found ? found.items.reduce((s, it) => s + signed(it), 0) : 0
   const reads = destType === 'account' ? 'extrato' : 'fatura'
   const subs = found ? found.items.filter((i) => i.subscription).length : 0
   const foundInstallments = found ? found.items.filter((it, i) => it.installment && selected.has(i)) : []
-  // Importing twice for the same card in the same month would duplicate every purchase
-  const alreadyImported =
-    !!found &&
-    (statement
-      ? state.invoices.some((i) => monthKey(i.importedAt) === currentMonth() && i.accountId === accountId)
-      : state.invoices.some((i) => monthKey(i.importedAt) === currentMonth() && i.cardId === (cardId || null) && !i.accountId) ||
-      state.transactions.some(
-        (t) => t.source === 'fatura' && monthKey(t.date) === currentMonth() && (cardId ? t.method.type === 'card' && t.method.cardId === cardId : t.method.type !== 'card' && !t.accountId),
-      ))
-
   return (
     <div className="min-h-[calc(100dvh-var(--tabbar-space,0px))] bg-esk-bg-2">
       <input ref={fileInput} type="file" accept={FILE_ACCEPT} className="hidden" onChange={(e) => { start(e.target.files?.[0]); e.target.value = '' }} />
@@ -214,22 +284,22 @@ export default function Invoice() {
           }
         />
 
-        <div className="grid gap-x-12 wide:grid-cols-2 md:pt-4 lg:gap-x-16">
+        <div className="grid grid-cols-1 gap-x-12 wide:grid-cols-2 md:pt-4 lg:gap-x-16">
           <div className="flex flex-col">
             <DemoNotice className="mt-6">
-              A leitura de faturas e extratos ainda não funciona de verdade. Qualquer arquivo mostra lançamentos de exemplo, que você pode confirmar para testar.
+              OFX e CSV já são lidos de verdade, no seu aparelho. PDF e foto vão precisar da IA e ainda não funcionam.
             </DemoNotice>
             <div className="pt-6">
               {phase.name === 'pick' ? (
                 <FeatureCard>
                   <div className="flex items-center justify-between font-sat text-[15px] font-medium">
-                    <span>OFX, CSV, PDF ou foto</span>
+                    <span>{USE_AI_MOCK ? 'OFX ou CSV' : 'OFX, CSV, PDF ou foto'}</span>
                     <span>Okiva Plus</span>
                   </div>
                   <div>
                     <p className="font-sat text-[15px] font-medium">Tudo vira lançamento</p>
                     <p className="pt-[6px] font-sat text-[34px] leading-[36px] font-medium tracking-[-1.36px]">Envie sua fatura ou extrato</p>
-                    <p className="pt-3 font-sat text-[14px] font-medium opacity-70">A IA lê, categoriza e você confirma.</p>
+                    <p className="pt-3 font-sat text-[14px] font-medium opacity-70">O Okiva lê, compara com o que você já tem e você confirma.</p>
                   </div>
                 </FeatureCard>
               ) : (
@@ -241,7 +311,7 @@ export default function Invoice() {
                   <div>
                     <p className="truncate font-sat text-[15px] font-medium">{fileName}</p>
                     <p key={found ? 'done' : 'reading'} className="animate-rise pt-[6px] font-sat text-[34px] leading-[34px] font-medium tracking-[-1.36px]">
-                      {found ? (statement ? 'Extrato lido' : 'Fatura lida') : (
+                      {phase.name === 'columns' ? 'Quase lá' : found ? (statement ? 'Extrato lido' : 'Fatura lida') : (
                         <>
                           Lendo {reads === 'extrato' ? 'seu extrato' : 'sua fatura'}
                           <span className="animate-caret">…</span>
@@ -306,7 +376,7 @@ export default function Invoice() {
                         })()}
                   </span>
                 </span>
-                {phase.name === 'found' && (
+                {(phase.name === 'found' || phase.name === 'columns') && (
                   <LinkButton onClick={() => setPhase({ name: 'pick' })}>Trocar</LinkButton>
                 )}
               </p>
@@ -318,15 +388,19 @@ export default function Invoice() {
                 label={phase.name === 'pick' ? 'Enviar arquivo' : `Enviar outro ${kind === 'Foto' ? 'arquivo' : kind}`}
                 onClick={phase.name === 'pick' ? () => fileInput.current?.click() : pickAgain}
               />
-              {phase.name === 'pick' && (
+              {phase.name === 'pick' && !USE_AI_MOCK && (
                 <ActionRow icon={<Camera size={24} strokeWidth={1.8} className="text-esk-ink" />} label={destType === 'account' ? 'Tirar foto do extrato' : 'Tirar foto da fatura'} onClick={() => photoInput.current?.click()} />
               )}
+              {phase.name === 'pick' && (USE_MOCK || state.user?.demo) && (
+                <LinkButton onClick={() => start(sampleOfx(destType, today()))}>Usar um arquivo de exemplo</LinkButton>
+              )}
             </div>
+            {phase.name === 'columns' && <ColumnPicker table={phase.table} onUse={useColumns} />}
             {phase.name === 'pick' && (
               <div className="mt-4 flex items-start gap-3 rounded-[20px] bg-esk-surface px-4 py-[14px] ring-1 ring-esk-track">
                 <Lightbulb size={20} strokeWidth={1.8} className="mt-[1px] shrink-0 text-esk-lime" aria-hidden />
                 <p className="font-sat text-[14px] leading-[1.45] text-esk-muted">
-                  <span className="font-medium text-white">Prefira o arquivo OFX.</span> Ele vem com os dados exatos do banco (data, valor e descrição), então a leitura sai mais precisa que no PDF ou na foto. Procure por “Exportar OFX” no app ou no site do seu banco.
+                  <span className="font-medium text-white">Prefira o arquivo OFX.</span> Ele vem com os dados exatos do banco (data, valor e descrição), então o Okiva reconhece melhor o que é repetido. Procure por “Exportar OFX” no app ou no site do seu banco. O arquivo é lido no seu aparelho; só o que você confirmar é salvo.
                 </p>
               </div>
             )}
@@ -339,7 +413,7 @@ export default function Invoice() {
               <ListRow
                 icon={<Asset name="04670.svg" size={20} />}
                 title={reads === 'extrato' ? 'Lançamentos' : 'Compras'}
-                subtitle={found && pendingItems ? `${pendingItems} sem categoria` : 'Categorizadas com IA'}
+                subtitle={found ? (groups.have.length ? `${groups.have.length} já no Okiva` : 'Todos novos') : 'O que veio no arquivo'}
                 value={found ? <CountUp value={found.items.length} format={(n) => String(Math.round(n))} /> : <Skeleton active={phase.name === 'reading'} />}
               />
               {reads === 'extrato' ? (
@@ -353,7 +427,7 @@ export default function Invoice() {
                   <ListRow
                     icon={<Asset name="97e22.svg" size={20} />}
                     title="Entradas − saídas"
-                    subtitle={found ? 'No período do extrato' : phase.name === 'reading' ? 'Lendo com IA…' : 'Aguardando leitura'}
+                    subtitle={found ? 'No período do extrato' : phase.name === 'reading' ? 'Lendo…' : 'Aguardando leitura'}
                     value={
                       found ? (
                         <CountUp value={net} format={(n) => privateMoney(`${n < 0 ? '− ' : '+ '}${brlShort(Math.abs(Math.round(n)))}`, hidden)} />
@@ -373,8 +447,8 @@ export default function Invoice() {
                   />
                   <ListRow
                     icon={<Asset name="97e22.svg" size={20} />}
-                    title="Total da fatura"
-                    subtitle={found ? `Vence em ${found.dueInDays} ${found.dueInDays === 1 ? 'dia' : 'dias'}` : phase.name === 'reading' ? 'Lendo com IA…' : 'Aguardando leitura'}
+                    title="Total do arquivo"
+                    subtitle={found ? (found.dueInDays > 0 ? `Vence em ${found.dueInDays} ${found.dueInDays === 1 ? 'dia' : 'dias'}` : 'Compras menos estornos') : phase.name === 'reading' ? 'Lendo…' : 'Aguardando leitura'}
                     value={found ? <CountUp value={found.total} format={(n) => privateMoney(brlShort(Math.round(n)), hidden)} /> : <Skeleton active={phase.name === 'reading'} />}
                   />
                 </>
@@ -385,22 +459,25 @@ export default function Invoice() {
               <div className="flex animate-rise flex-col gap-4 pt-4">
                 <div className="flex items-baseline justify-between">
                   <h2 className="font-sat text-[17px] font-medium text-white">Confirme os lançamentos</h2>
-                  <LinkButton onClick={() => setSelected(selected.size === found.items.length ? new Set() : new Set(found.items.map((_, i) => i)))}>
-                    {selected.size === found.items.length ? 'Desmarcar todos' : 'Marcar todos'}
-                  </LinkButton>
                 </div>
+
+                {found.warning && <Note tone="lilac">{found.warning}</Note>}
+                {found.unread > 0 && (
+                  <Note tone="lilac">
+                    {found.unread === 1 ? '1 linha do arquivo não pôde ser lida' : `${found.unread} linhas do arquivo não puderam ser lidas`}. Confira no banco se falta algo.
+                  </Note>
+                )}
+                {found.payments.length > 0 && (
+                  <Note>
+                    {found.payments.length === 1 ? '1 pagamento' : `${found.payments.length} pagamentos`} da fatura ({privateMoney(brl(found.payments.reduce((t, c) => t + c.amount, 0)), hidden)}) {found.payments.length === 1 ? 'fica' : 'ficam'} de fora. Pagamentos entram pelo extrato da conta ou em “Pagar fatura”, para não abater duas vezes.
+                  </Note>
+                )}
 
                 {statement && found.items.some((it) => kindOfItem(it) === 'invoice_payment') && (
                   <p className="rounded-[18px] bg-esk-elevated px-4 py-3 font-sat text-[13px] leading-[1.45] text-esk-muted ring-1 ring-esk-track">
                     {state.cards.length > 0
                       ? 'O pagamento de fatura abate a fatura do cartão escolhido e não conta como gasto de novo.'
                       : 'Sem cartão cadastrado: o pagamento de fatura entra como gasto em "Outros".'}
-                  </p>
-                )}
-
-                {pendingItems > 0 && (
-                  <p className="rounded-[18px] bg-esk-lilac/10 px-4 py-3 font-sat text-[13px] leading-[1.4] text-esk-lilac ring-1 ring-esk-lilac/30">
-                    {pendingItems === 1 ? '1 compra ficou' : `${pendingItems} compras ficaram`} sem categoria: a IA não reconheceu o nome. Escolha agora ou importe assim e classifique depois na Home.
                   </p>
                 )}
 
@@ -417,12 +494,53 @@ export default function Invoice() {
                   </p>
                 )}
 
-                <ul className="flex flex-col rounded-[26px] bg-esk-surface p-2">
-                  {(showAll ? order : order.slice(0, 8)).map((idx) => {
+                {(
+                  [
+                    ['need', 'Precisam de você', 'Escolha a categoria ou confira antes de marcar.'],
+                    ['new', 'Novos', 'Vão entrar no Okiva.'],
+                    ['have', 'Já estão no Okiva', 'Ficam de fora para não duplicar.'],
+                  ] as const
+                ).map(([g, title, text]) => {
+                  const all = groups[g]
+                  if (all.length === 0) return null
+                  const allOn = all.every((i) => selected.has(i))
+                  return (
+                    <section key={g} className="flex flex-col gap-2" aria-label={title}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <h3 className="font-sat text-[15px] font-medium text-white">
+                          {title} <span className="text-esk-subtle">{all.length}</span>
+                        </h3>
+                        {g === 'new' && (
+                          <LinkButton
+                            onClick={() => {
+                              const next = new Set(selected)
+                              all.forEach((i) => (allOn ? next.delete(i) : next.add(i)))
+                              setSelected(next)
+                            }}
+                          >
+                            {allOn ? 'Desmarcar todos' : 'Marcar todos'}
+                          </LinkButton>
+                        )}
+                      </div>
+                      <p className="font-sat text-[13px] text-esk-subtle">{text}</p>
+                      <ul className="flex flex-col rounded-[26px] bg-esk-surface p-2">{(expanded.has(g) ? all : all.slice(0, FIRST)).map((idx) => {
                     const it = found.items[idx]
                     const on = selected.has(idx)
                     const category = categoryOf(idx)
                     const k = kindOfItem(it)
+                    const match = found.matches[idx]
+                    const why =
+                      match.status === 'imported'
+                        ? on ? 'Já está no Okiva: marcado, vai entrar de novo.' : null
+                        : match.status === 'similar'
+                          ? `Parece o que já está no Okiva: ${match.tx!.name}, ${longDate(match.tx!.date)}. Marque só se for outro.`
+                          : it.ownTransfer
+                            ? 'Parece dinheiro entre suas contas, que não é gasto nem receita. Prefira lançar como transferência.'
+                            : it.unsureCredit
+                              ? 'Crédito na fatura: marque só se for estorno. Pagamento entra pelo extrato ou em “Pagar fatura”.'
+                            : k === 'expense' && found.guesses[idx].certainty === 'mixed' && category === null
+                              ? 'Vende de tudo ou já teve mais de uma categoria: você escolhe.'
+                              : null
                     return (
                       <li key={idx} className="flex flex-col rounded-[18px] px-2 py-[10px] transition hover:bg-white/[0.03]">
                         <button
@@ -441,7 +559,7 @@ export default function Invoice() {
                             {on && <Check size={14} strokeWidth={2.4} className="animate-check-draw" />}
                           </span>
                           <span className="grid size-[36px] shrink-0 place-items-center rounded-full bg-esk-row">
-                            {k === 'income' ? (
+                            {k === 'income' || k === 'refund' ? (
                               <ArrowDownLeft size={18} strokeWidth={1.7} className="text-esk-lime" aria-hidden />
                             ) : k === 'invoice_payment' ? (
                               <CreditCard size={17} strokeWidth={1.6} className="text-esk-text-2" aria-hidden />
@@ -450,12 +568,14 @@ export default function Invoice() {
                             )}
                           </span>
                           <span className="min-w-0 flex-1 truncate font-sat text-[15px] font-medium text-white">{it.name}</span>
-                          <span className={cx('font-sat text-[15px] font-medium whitespace-nowrap', k === 'income' ? 'text-esk-lime' : 'text-white')}>
-                            {k === 'income' ? '+' : '−'} {privateMoney(brl(it.amount), hidden)}
+                          <span className={cx('font-sat text-[15px] font-medium whitespace-nowrap', k === 'income' || k === 'refund' ? 'text-esk-lime' : 'text-white')}>
+                            {k === 'income' || k === 'refund' ? '+' : '−'} {privateMoney(brl(it.amount), hidden)}
                           </span>
                         </button>
-                        <div className="flex items-center gap-2 pt-1 pl-[70px]">
-                          {k === 'invoice_payment' ? (
+                        <div className="flex flex-wrap items-center gap-x-2 pt-1 pl-[70px]">
+                          {match.status === 'imported' && !on ? (
+                            <span className="py-1 font-sat text-[12px] text-esk-subtle">Já está no Okiva</span>
+                          ) : k === 'invoice_payment' ? (
                             state.cards.length > 0 ? (
                               <select
                                 aria-label={`Cartão pago em ${it.name}`}
@@ -472,6 +592,8 @@ export default function Invoice() {
                             ) : (
                               <span className="py-1 font-sat text-[12px] text-esk-subtle">Pagamento de fatura</span>
                             )
+                          ) : k === 'refund' ? (
+                            <span className="py-1 font-sat text-[12px] text-esk-subtle">Estorno · diminui a fatura</span>
                           ) : k === 'income' ? (
                             <select
                               aria-label={`Tipo de entrada de ${it.name}`}
@@ -506,7 +628,8 @@ export default function Invoice() {
                           </select>
                           )}
                           {idx in cats && <span className="font-sat text-[12px] text-esk-lime-soft">ajustado</span>}
-                          {learned(idx) && <span className="font-sat text-[12px] text-esk-subtle">· como da última vez</span>}
+                          {!(idx in cats) && on && k === 'expense' && category !== null && found.guesses[idx].certainty === 'suggestion' && <span className="font-sat text-[12px] text-esk-lilac">· sugestão</span>}
+                          <span className="font-sat text-[12px] text-esk-subtle">· {relativeDay(it.date, today())}</span>
                           {it.subscription && <span className="font-sat text-[12px] text-esk-subtle">· recorrente</span>}
                           {it.installment && (
                             <span className="font-sat text-[12px] text-esk-lilac">
@@ -515,24 +638,71 @@ export default function Invoice() {
                             </span>
                           )}
                         </div>
+                        {why && <p className="pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-lilac">{why}</p>}
+                        {k === 'expense' && category === null && found.guesses[idx].options.length > 0 && (
+                          <div className="flex flex-wrap gap-2 pt-2 pl-[70px]">
+                            {found.guesses[idx].options.map((c) => (
+                              <Chip key={c} active={false} onClick={() => setCats((prev) => ({ ...prev, [idx]: c }))}>
+                                {categoryMeta(state, c).label}
+                              </Chip>
+                            ))}
+                          </div>
+                        )}
                       </li>
                     )
-                  })}
-                </ul>
-                {order.length > 8 && (
-                  <LinkButton onClick={() => setShowAll((v) => !v)}>{showAll ? 'Mostrar menos' : `Ver mais (${found.items.length - 8})`}</LinkButton>
+                      })}</ul>
+                      {all.length > FIRST && (
+                        <LinkButton
+                          onClick={() => {
+                            const next = new Set(expanded)
+                            if (!next.delete(g)) next.add(g)
+                            setExpanded(next)
+                          }}
+                        >
+                          {expanded.has(g) ? 'Mostrar menos' : `Ver mais (${all.length - FIRST})`}
+                        </LinkButton>
+                      )}
+                    </section>
+                  )
+                })}
+
+                {pendingItems > 0 && (
+                  <Note tone="lilac">
+                    {pendingItems === 1 ? '1 gasto marcado está' : `${pendingItems} gastos marcados estão`} sem categoria. Você pode importar assim e classificar depois na Home.
+                  </Note>
                 )}
 
-                {alreadyImported && (
-                  <p role="status" className="animate-rise rounded-[18px] bg-esk-elevated px-4 py-3 font-sat text-[13px] leading-[1.4] text-esk-lilac ring-1 ring-esk-track">
-                    {statement
-                      ? 'Você já importou um extrato desta conta este mês. Confirmar de novo pode duplicar os lançamentos.'
-                      : `Você já importou uma fatura ${cardId ? 'deste cartão' : 'sem cartão'} este mês. Confirmar de novo duplica os lançamentos.`}
-                  </p>
+                {card && beforeBase.length > 0 && (
+                  <div className="flex flex-col gap-2" role="group" aria-labelledby="before-base">
+                    <p id="before-base" className="font-sat text-[15px] leading-[1.4] font-medium text-white">
+                      {beforeBase.length === 1 ? '1 lançamento é' : `${beforeBase.length} lançamentos são`} de até {longDate(base)}. Já {beforeBase.length === 1 ? 'estava' : 'estavam'} no valor da fatura que você informou?
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Chip active={counted === true} onClick={() => setCounted(true)}>
+                        Sim, já estavam
+                      </Chip>
+                      <Chip active={counted === false} onClick={() => setCounted(false)}>
+                        Não, somar
+                      </Chip>
+                    </div>
+                    <p className="font-sat text-[13px] leading-[1.45] text-esk-subtle">
+                      {counted === null
+                        ? 'Escolha uma opção para confirmar.'
+                        : counted
+                          ? 'Entram no histórico e nos relatórios, sem somar de novo na fatura.'
+                          : 'Somam na fatura como as outras compras.'}
+                    </p>
+                  </div>
                 )}
-                <PrimaryButton disabled={selected.size === 0} onClick={confirm} loading={pending === 'confirm'} loadingText="Salvando lançamentos…">
+                {card && selected.size > 0 && (
+                  <Note>
+                    Fatura do cartão no Okiva: {privateMoney(brl(card.invoice), hidden)} → <span className="text-white">{privateMoney(brl(card.invoice + delta), hidden)}</span>. Compras somam e estornos diminuem. O total das compras deste arquivo, menos estornos, é {privateMoney(brl(found.total), hidden)}.
+                  </Note>
+                )}
+                {found.items.length > 0 && groups.have.length === found.items.length && <Note>Tudo deste arquivo já está no Okiva. Não há nada novo para importar.</Note>}
+                <PrimaryButton disabled={selected.size === 0 || (beforeBase.length > 0 && counted === null)} onClick={confirm} loading={pending === 'confirm'} loadingText="Salvando lançamentos…">
                   Confirmar {selected.size} {selected.size === 1 ? 'lançamento' : 'lançamentos'} ·{' '}
-                  {statement ? `${selectedTotal < 0 ? '− ' : '+ '}${privateMoney(brl(Math.abs(selectedTotal)), hidden)}` : privateMoney(brl(selectedTotal), hidden)}
+                  {statement || selectedTotal < 0 ? `${selectedTotal < 0 ? '− ' : '+ '}${privateMoney(brl(Math.abs(selectedTotal)), hidden)}` : privateMoney(brl(selectedTotal), hidden)}
                 </PrimaryButton>
               </div>
             )}
@@ -545,4 +715,49 @@ export default function Invoice() {
 
 function Skeleton({ active }: { active: boolean }) {
   return <span className={cx('inline-block h-[14px] w-[44px] rounded-[7px]', active ? 'skeleton-shimmer animate-shimmer' : 'bg-esk-track')} aria-label={active ? 'Carregando' : 'Aguardando'} />
+}
+
+function Note({ children, tone }: { children: ReactNode; tone?: 'lilac' }) {
+  return (
+    <p className={cx('rounded-[18px] px-4 py-3 font-sat text-[13px] leading-[1.45] ring-1', tone === 'lilac' ? 'bg-esk-lilac/10 text-esk-lilac ring-esk-lilac/30' : 'bg-esk-elevated text-esk-muted ring-esk-track')}>
+      {children}
+    </p>
+  )
+}
+
+/** CSV que o app não reconheceu: a pessoa diz qual coluna é o quê, e o app lembra nesse formato. */
+function ColumnPicker({ table, onUse }: { table: CsvTable; onUse: (m: CsvMapping) => void }) {
+  const [map, setMap] = useState<Pick<CsvMapping, 'date' | 'name' | 'amount'>>({ date: -1, name: -1, amount: -1 })
+  const fields = [
+    ['date', 'Data'],
+    ['name', 'Descrição'],
+    ['amount', 'Valor'],
+  ] as const
+  const ready = map.date >= 0 && map.name >= 0 && map.amount >= 0 && new Set(Object.values(map)).size === 3
+  return (
+    <div className="mt-4 flex flex-col gap-4 rounded-[26px] bg-esk-surface p-5">
+      <p className="font-sat text-[15px] leading-[1.4] text-white">Não reconhecemos as colunas deste CSV. Diga qual é qual; o Okiva lembra na próxima vez.</p>
+      {fields.map(([key, label]) => (
+        <label key={key} className="flex flex-col gap-1 font-sat text-[13px] text-esk-subtle">
+          {label}
+          <select
+            value={map[key]}
+            onChange={(e) => setMap((m) => ({ ...m, [key]: Number(e.target.value) }))}
+            className="cursor-pointer rounded-[14px] bg-esk-elevated px-4 py-3 font-sat text-[15px] text-white outline-none ring-1 ring-esk-track focus:ring-esk-lime"
+          >
+            <option value={-1}>Escolher coluna…</option>
+            {table.header.map((h, i) => (
+              <option key={i} value={i}>
+                {h || `Coluna ${i + 1}`}
+                {table.rows[0]?.[i] ? ` · ex.: ${table.rows[0][i].slice(0, 28)}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+      <PrimaryButton disabled={!ready} onClick={() => onUse({ ...map })}>
+        Ler arquivo
+      </PrimaryButton>
+    </div>
+  )
 }
