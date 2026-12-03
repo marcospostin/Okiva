@@ -8,5 +8,14 @@
   "accessibility": {
     "addBypassLinks": false,
     "ignoreReducedMotion": false
+  },
+  "icons": {
+    "icon": "/favicon.png?v=2"
+  },
+  "openGraph": {
+    "image": "https://okiva.vercel.app/okiva-link.jpg"
+  },
+  "customScripts": {
+    "headEnd": "<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\" />\n    <meta name=\"theme-color\" content=\"#050506\" />\n    <meta property=\"og:type\" content=\"website\" />\n    <meta property=\"og:site_name\" content=\"Okiva\" />\n    <meta property=\"og:locale\" content=\"pt_BR\" />\n    <meta property=\"og:url\" content=\"https://okiva.vercel.app/\" />"
   }
 }

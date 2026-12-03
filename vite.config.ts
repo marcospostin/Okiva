@@ -100,7 +100,10 @@ function figmaSiteConfiguration(config: FigmaSiteConfiguration): Plugin {
   const headEnd = config.customScripts?.headEnd ?? ''
   const bodyStart = config.customScripts?.bodyStart ?? ''
   const bodyEnd = config.customScripts?.bodyEnd ?? ''
-  const robotsTxt = config.robots?.index === false ? 'User-agent: *\nDisallow: /\n' : ''
+  // Continua fora do Google; só libera os robôs que montam o cartão do link nas conversas
+  const previewBots = ['facebookexternalhit', 'Facebot', 'WhatsApp', 'Twitterbot', 'LinkedInBot', 'TelegramBot', 'Slackbot-LinkExpanding', 'Discordbot']
+  const previewRules = previewBots.map((bot) => `User-agent: ${bot}\n`).join('') + 'Allow: /\n\n'
+  const robotsTxt = config.robots?.index === false ? `${previewRules}User-agent: *\nDisallow: /\n` : ''
 
   return {
     name: 'figma-site-configuration',
