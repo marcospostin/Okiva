@@ -3,16 +3,21 @@
  */
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-import { Chip, Field, inputClass, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
+import { Chip, Field, inputClass, LinkButton, MoneyInput, PrimaryButton, Sheet } from '../../components/ui'
 import { BankSuggestions } from '../../components/BankSuggestions'
 import { BANK_LIST_ID } from '../../data/banks'
 import { brl, isValidDate, longDate, MIN_DATE, privateMoney } from '../../lib/format'
 import { ACCOUNT_KINDS } from '../../lib/ledger'
 import { accountBalance, accountLabel, cardLabel, subaccounts, topAccounts, todayISO, useStore } from '../../state/store'
-import { accountsApi, cardsApi, transactionsApi } from '../../services/finance'
+import { accountsApi, cardsApi, goalsApi, transactionsApi, type GoalMoveInput } from '../../services/finance'
 import { useMutation } from '../../state/useMutation'
-import { useUI } from '../../state/ui'
+import { useUI, type SheetState } from '../../state/ui'
+import { movesOf } from '../../lib/goals'
+import { accountFree, accountGoals, accountReserved, yieldShares } from '../../state/goals'
 import type { Account, Transaction } from '../../types'
+import { MOVE_LABEL } from '../host/goalDetail'
+import { yieldError, YieldFields, yieldOf, type YieldValue } from '../host/goalPlace'
+import { Notice } from '../host/income'
 import { ConfirmDelete, accountOptions, useLast } from './common'
 
 export function BankAccountSheet({ close, id, parentId }: { close: () => void; id?: string; parentId?: string }) {
@@ -28,6 +33,7 @@ export function BankAccountSheet({ close, id, parentId }: { close: () => void; i
   const [kind, setKind] = useState<Account['kind']>(account?.kind ?? (isSub ? 'savings' : 'checking'))
   // Criar: quanto tem hoje. Editar: o saldo de quando começou (diferenças com o banco = Conferir saldo)
   const [balance, setBalance] = useState(account ? account.startingBalance : 0)
+  const [yieldValue, setYield] = useState<YieldValue>(yieldOf(account))
   const [tries, setTries] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const nameError = tries && !name.trim() ? (isSub ? 'Dê um nome à subconta.' : 'Informe o banco.') : undefined
@@ -36,12 +42,14 @@ export function BankAccountSheet({ close, id, parentId }: { close: () => void; i
 
   async function save() {
     setTries((n) => n + 1)
-    if (!name.trim()) return
+    if (!name.trim() || yieldError(yieldValue)) return
     const input = {
       name: name.trim(),
       ...(isSub ? {} : { nickname: nickname.trim() || undefined }),
       kind,
       startingBalance: balance,
+      yieldKind: yieldValue.kind,
+      yieldValue: yieldValue.value,
       ...(isSub && !account ? { parentId: parent!.id } : {}),
     }
     const ok = account
@@ -114,6 +122,7 @@ export function BankAccountSheet({ close, id, parentId }: { close: () => void; i
             'O saldo da Home soma todas as suas contas.'
           )}
         </p>
+        <YieldFields value={yieldValue} onChange={setYield} showError={tries > 0} />
         <PrimaryButton type="submit" loading={pending === 'save'}>
           {account ? 'Salvar' : isSub ? 'Criar subconta' : 'Criar conta'}
         </PrimaryButton>
@@ -127,9 +136,10 @@ export function BankAccountSheet({ close, id, parentId }: { close: () => void; i
               onCancel={() => setConfirmDelete(false)}
               label={isSub ? 'Excluir subconta' : 'Excluir conta'}
               question={
-                isSub
+                (isSub
                   ? `Excluir ${account.name}? O saldo e os lançamentos voltam para ${parent!.name}.`
-                  : `Excluir ${account.name}? Os lançamentos e o saldo dela passam para ${otherTops[0].name}.`
+                  : `Excluir ${account.name}? Os lançamentos e o saldo dela passam para ${otherTops[0].name}.`) +
+                (accountGoals(state, account.id).length ? ' As metas que estão aqui vão junto com o dinheiro.' : '')
               }
               loading={pending === 'delete'}
               onConfirm={async () => {
@@ -158,8 +168,24 @@ export function TransferSheet({ close, id, from: initialFrom, to: initialTo }: {
   const [amount, setAmount] = useState(existing?.amount ?? 0)
   const [date, setDate] = useState(existing?.date ?? today)
   const [note, setNote] = useState(existing && existing.name !== 'Transferência' ? existing.name : '')
+  // Metas nas duas pontas. null = ainda não escolheu (vale o padrão); '' = nenhuma
+  const linked = existing ? movesOf(state.deposits, existing.id) : []
+  const [toGoal, setToGoal] = useState<string | null>(null)
+  const [fromGoal, setFromGoal] = useState<string | null>(null)
+  const goalsTo = existing ? [] : accountGoals(state, to)
+  const goalsFrom = existing ? [] : accountGoals(state, from).filter((g) => g.saved > 0)
+  const isSubTo = !!state.accounts.find((a) => a.id === to)?.parentId
+  const toGoalId = goalsTo.some((g) => g.id === toGoal) ? toGoal! : toGoal === null && isSubTo && goalsTo.length === 1 ? goalsTo[0].id : ''
+  const fromFree = existing ? 0 : Math.max(0, accountFree(state, from))
+  const fromGoalId = goalsFrom.some((g) => g.id === fromGoal) ? fromGoal! : ''
+  // Só pergunta quando o livre não cobre
+  const shortFrom = goalsFrom.length > 0 ? Math.round(Math.min(amount - fromFree, accountReserved(state, from)) * 100) / 100 : 0
+  const taken = shortFrom > 0 && fromGoalId ? Math.min(shortFrom, goalsFrom.find((g) => g.id === fromGoalId)!.saved) : 0
   const [tries, setTries] = useState(0)
+  // Guardar em meta só com dinheiro livre (ou tirado de outra meta)
+  const overFree = !existing && !!toGoalId && amount > Math.round((accountFree(state, from) + taken) * 100) / 100
   const errors = {
+    goal: overFree ? `Não há esse valor livre em ${accountLabel(state, from)} para guardar na meta. Livre: ${privateMoney(brl(fromFree), hidden)}.` : undefined,
     amount: amount <= 0 ? 'Informe o valor.' : undefined,
     to: !to || to === from ? 'Escolha uma conta de destino diferente da origem.' : undefined,
     date: !isValidDate(date) ? 'Confira a data.' : date > today ? 'A data não pode ser no futuro.' : undefined,
@@ -182,10 +208,16 @@ export function TransferSheet({ close, id, from: initialFrom, to: initialTo }: {
       amount,
       source: 'manual',
     }
+    const moves: GoalMoveInput[] = [
+      ...(taken > 0 ? [{ goalId: fromGoalId, kind: 'withdraw' as const, amount: -taken }] : []),
+      ...(toGoalId ? [{ goalId: toGoalId, kind: 'deposit' as const, amount }] : []),
+    ]
     const msg = `${privateMoney(brl(amount), hidden)} para ${accountLabel(state, to)}`
     const ok = existing
       ? await run('save', () => transactionsApi.update({ ...existing, ...tx }), (t) => dispatch({ type: 'updateTx', tx: t }), 'Transferência atualizada')
-      : await run('save', () => transactionsApi.create(tx), (t) => dispatch({ type: 'addTx', tx: t }), msg)
+      : moves.length
+        ? await run('save', () => goalsApi.saveMoves(tx, moves, date), (r) => dispatch({ type: 'goalMoves', ...r }), msg)
+        : await run('save', () => transactionsApi.create(tx), (t) => dispatch({ type: 'addTx', tx: t }), msg)
     if (ok) close()
   }
 
@@ -213,6 +245,10 @@ export function TransferSheet({ close, id, from: initialFrom, to: initialTo }: {
         <p className="-mt-2 font-sat text-[13px] leading-[1.45] text-esk-muted">
           Guardar na caixinha, resgatar da poupança, passar de um banco para outro. Não é gasto nem receita: o total não muda.
         </p>
+        {linked.length > 0 ? (
+          <LinkedMoves txId={existing!.id} />
+        ) : (
+        <>
         <Field label="Valor" htmlFor="tr-amount" error={show(errors.amount)} attempt={tries}>
           <MoneyInput id="tr-amount" value={amount} onChange={setAmount} large autoFocus={!existing} />
         </Field>
@@ -226,13 +262,51 @@ export function TransferSheet({ close, id, from: initialFrom, to: initialTo }: {
         <Field label="Para" error={show(errors.to)} attempt={tries}>
           {chips(to, setTo, from)}
         </Field>
+        {goalsTo.length > 0 && (
+          <Field label="Para qual meta?" error={amount > 0 ? errors.goal : undefined} attempt={tries}>
+            <div className="flex flex-wrap gap-2">
+              {goalsTo.map((g) => (
+                <Chip key={g.id} active={toGoalId === g.id} onClick={() => setToGoal(g.id)}>
+                  {g.name}
+                </Chip>
+              ))}
+              <Chip active={!toGoalId} onClick={() => setToGoal('')}>
+                Deixar livre
+              </Chip>
+            </div>
+          </Field>
+        )}
+        {shortFrom > 0 && (
+          <Field label="De qual meta sai?">
+            <p className="font-sat text-[13px] leading-[1.45] text-esk-warning">
+              O livre em {accountLabel(state, from)} é {privateMoney(brl(fromFree), hidden)}. Faltam {privateMoney(brl(shortFrom), hidden)}, que estão em metas.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {goalsFrom.map((g) => (
+                <Chip key={g.id} active={fromGoalId === g.id} onClick={() => setFromGoal(g.id)}>
+                  {g.name}
+                </Chip>
+              ))}
+              <Chip active={!fromGoalId} dashed={!!fromGoalId} onClick={() => setFromGoal('')}>
+                Decidir depois
+              </Chip>
+            </div>
+            {taken > 0 && taken < shortFrom && (
+              <p className="font-sat text-[12px] text-esk-subtle">
+                Sai {privateMoney(brl(taken), hidden)} desta meta. O resto fica para ajustar depois.
+              </p>
+            )}
+          </Field>
+        )}
         <Field label="Data" htmlFor="tr-date" error={show(errors.date)} attempt={tries}>
           <input id="tr-date" type="date" min={MIN_DATE} max={today} className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
+        </>
+        )}
         <Field label="Descrição (opcional)" htmlFor="tr-note">
           <input id="tr-note" className={inputClass} placeholder="Guardar para a viagem…" value={note} onChange={(e) => setNote(e.target.value)} maxLength={40} />
         </Field>
-        {amount > fromNow && from && (
+        {amount > fromNow && from && !linked.length && (
           <p role="status" className="animate-rise font-sat text-[13px] text-esk-lilac">
             A origem fica negativa em {privateMoney(brl(amount - fromNow), hidden)}. Confira o valor.
           </p>
@@ -247,6 +321,24 @@ export function TransferSheet({ close, id, from: initialFrom, to: initialTo }: {
 
 /* ------------------------------------------------------------ Conferir saldo / fatura */
 
+/** Transferência de meta: valor, contas e data mudam pelo histórico da meta. */
+function LinkedMoves({ txId }: { txId: string }) {
+  const { state } = useStore()
+  const { openSheet } = useUI()
+  return (
+    <Notice>
+      <p>Esta transferência faz parte de uma meta. Para mudar valor ou data, toque nela:</p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 pt-2">
+        {movesOf(state.deposits, txId).map((d) => (
+          <LinkButton key={d.id} onClick={() => openSheet({ type: 'deposit', id: d.id })}>
+            {state.goals.find((g) => g.id === d.goalId)?.name ?? 'Meta'} · {MOVE_LABEL[d.kind ?? 'deposit']}
+          </LinkButton>
+        ))}
+      </div>
+    </Notice>
+  )
+}
+
 type ReconcileChoice = 'rendimento' | 'tarifa' | 'esqueci' | 'naosei'
 
 /**
@@ -254,7 +346,7 @@ type ReconcileChoice = 'rendimento' | 'tarifa' | 'esqueci' | 'naosei'
  * conferência e ajuda a explicar: rendimento, juros/tarifa, algo esquecido ou "não sei" (ajuste
  * neutro, fora de teto e relatórios). Sempre registra a data da conferência.
  */
-export function ReconcileSheet({ close, accountId, cardId }: { close: () => void; accountId?: string; cardId?: string }) {
+export function ReconcileSheet({ close: closeSheet, accountId, cardId, back }: { close: () => void; accountId?: string; cardId?: string; back?: SheetState }) {
   const { state, dispatch } = useStore()
   const { openSheet } = useUI()
   const { run, pending } = useMutation()
@@ -267,6 +359,10 @@ export function ReconcileSheet({ close, accountId, cardId }: { close: () => void
   const [real, setReal] = useState<number | null>(null)
   const [typed, setTyped] = useState(0)
   const diff = real === null ? 0 : Math.round((real - current) * 100) / 100
+  const close = () => (back ? openSheet(back) : closeSheet())
+  const goals = account ? accountGoals(state, account.id) : []
+  /** Dividindo o rendimento: a parte de cada meta (o resto fica livre) */
+  const [shares, setShares] = useState<Record<string, number> | null>(null)
   const label = account ? accountLabel(state, account.id) : card ? cardLabel(card) : ''
   const money = (n: number) => privateMoney(brl(n), hidden)
 
@@ -291,6 +387,14 @@ export function ReconcileSheet({ close, accountId, cardId }: { close: () => void
       return
     }
     const abs = Math.abs(diff)
+    // Conta com metas: mostra a divisão antes de salvar
+    if (choice === 'rendimento' && goals.length && !shares) {
+      const { free: _free, ...parts } = yieldShares(state, account!.id, abs)
+      setShares(parts)
+      return
+    }
+    const moves: GoalMoveInput[] =
+      choice === 'rendimento' && shares ? Object.entries(shares).filter(([, v]) => v > 0).map(([goalId, amount]) => ({ goalId, kind: 'yield' as const, amount })) : []
     let tx: Omit<Transaction, 'id'>
     if (choice === 'rendimento') {
       tx = { kind: 'income', name: 'Rendimento', category: 'receita_rendimentos', method: { type: 'pix' }, accountId: account!.id, date: today, amount: abs, source: 'manual' }
@@ -306,15 +410,15 @@ export function ReconcileSheet({ close, accountId, cardId }: { close: () => void
     const ok = await run(
       'save',
       async () => {
-        const saved = await transactionsApi.create(tx)
+        const r = moves.length ? await goalsApi.saveMoves(tx, moves, today) : { tx: await transactionsApi.create(tx), moves: [] }
         // O lançamento já foi gravado: se só a data da conferência falhar, não desfaz nem repete o lançamento
         const applyCheck = await markChecked(real).catch(() => null)
-        return { saved, applyCheck }
+        return { r, applyCheck }
       },
-      ({ saved, applyCheck }) => {
+      ({ r, applyCheck }) => {
         // Primeiro a data (com a fatura de antes), depois o lançamento soma uma vez só
         applyCheck?.()
-        dispatch({ type: 'addTx', tx: saved })
+        dispatch({ type: 'goalMoves', ...r })
       },
       ({ applyCheck }) =>
         !applyCheck
@@ -352,7 +456,7 @@ export function ReconcileSheet({ close, accountId, cardId }: { close: () => void
   }
 
   return (
-    <Sheet title={card ? 'Conferir fatura' : 'Conferir saldo'} onClose={close}>
+    <Sheet title={card ? 'Conferir fatura' : back ? 'Atualizar valor' : 'Conferir saldo'} onClose={close}>
       <div className="flex flex-col gap-5">
         <p className="-mt-2 font-sat text-[13px] leading-[1.45] text-esk-muted">
           {label} · no Okiva: <span className="text-white">{money(current)}</span>
@@ -378,6 +482,17 @@ export function ReconcileSheet({ close, accountId, cardId }: { close: () => void
               Marcar como conferido
             </PrimaryButton>
           </div>
+        ) : shares ? (
+          <YieldSplit
+            total={diff}
+            goals={goals.map((g) => ({ id: g.id, name: g.name }))}
+            shares={shares}
+            onChange={setShares}
+            hidden={hidden}
+            loading={pending === 'save'}
+            onSave={() => choose('rendimento')}
+            onBack={() => setShares(null)}
+          />
         ) : (
           <div className="flex animate-rise flex-col gap-4">
             <p className="font-sat text-[15px] leading-[1.45] text-white">
@@ -409,6 +524,58 @@ export function ReconcileSheet({ close, accountId, cardId }: { close: () => void
         )}
       </div>
     </Sheet>
+  )
+}
+
+/** "Rendeu R$ 180": quanto vai para cada meta. O que sobrar fica livre na conta. */
+function YieldSplit({
+  total,
+  goals,
+  shares,
+  onChange,
+  hidden,
+  loading,
+  onSave,
+  onBack,
+}: {
+  total: number
+  goals: { id: string; name: string }[]
+  shares: Record<string, number>
+  onChange: (s: Record<string, number>) => void
+  hidden: boolean
+  loading: boolean
+  onSave: () => void
+  onBack: () => void
+}) {
+  const left = Math.round((total - goals.reduce((s, g) => s + (shares[g.id] ?? 0), 0)) * 100) / 100
+  return (
+    <form
+      className="flex animate-rise flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (left >= 0) onSave()
+      }}
+    >
+      <p className="font-sat text-[15px] leading-[1.45] text-white">
+        Rendeu {privateMoney(brl(total), hidden)}. Dividimos pelo valor e pelo tempo de cada meta na conta. Ajuste se quiser.
+      </p>
+      {goals.map((g) => (
+        <Field key={g.id} label={g.name} htmlFor={`share-${g.id}`}>
+          <MoneyInput id={`share-${g.id}`} value={shares[g.id] ?? 0} onChange={(v) => onChange({ ...shares, [g.id]: v })} />
+        </Field>
+      ))}
+      {left >= 0 ? (
+        <p className="font-sat text-[14px] text-esk-muted">Fica livre na conta: {privateMoney(brl(left), hidden)}</p>
+      ) : (
+        <Notice>A divisão passa do rendimento em {privateMoney(brl(-left), hidden)}.</Notice>
+      )}
+      <PrimaryButton type="submit" disabled={left < 0} loading={loading}>
+        Salvar rendimento
+      </PrimaryButton>
+      <button type="button" onClick={onBack} className="self-start font-sat text-[14px] font-medium text-esk-muted hover:text-white">
+        Voltar
+      </button>
+    </form>
   )
 }
 

@@ -19,6 +19,7 @@ import type {
   CardInput,
   CategoryInput,
   GoalInput,
+  GoalMoveInput,
   ImportInvoiceInput,
   ImportInvoiceResult,
   InstallmentInput,
@@ -137,6 +138,10 @@ const toAccount = (r: Row<'accounts'>): Account => ({
   parentId: r.parent_id ?? undefined,
   reconciledOn: r.reconciled_on ?? undefined,
   reconciledBalance: r.reconciled_balance === null ? undefined : num(r.reconciled_balance),
+  // `== null`: antes da migration a coluna ainda não vem
+  yieldKind: (r.yield_kind ?? undefined) as Account['yieldKind'],
+  yieldValue: r.yield_value == null ? undefined : num(r.yield_value),
+  yieldKept: r.yield_kept == null ? undefined : num(r.yield_kept),
 })
 
 const toRecurrence = (r: Row<'recurrences'>): Recurrence => ({
@@ -190,10 +195,18 @@ export const toGoal = (r: Row<'goals'>): Goal => ({
   icon: r.icon,
   startedAt: r.started_at,
   initialSaved: num(r.initial_saved),
+  accountId: r.account_id ?? undefined,
   deposited: num(r.deposited),
 })
 
-const toDeposit = (r: Row<'goal_deposits'>): GoalDeposit => ({ id: r.id, goalId: r.goal_id, amount: num(r.amount), date: r.date })
+const toDeposit = (r: Row<'goal_deposits'>): GoalDeposit => ({
+  id: r.id,
+  goalId: r.goal_id,
+  kind: (r.kind ?? 'deposit') as GoalDeposit['kind'],
+  amount: num(r.amount),
+  date: r.date,
+  transactionId: r.transaction_id ?? undefined,
+})
 
 export const toInvoice = (r: Row<'invoice_imports'>): InvoiceImport => ({
   id: r.id,
@@ -469,7 +482,7 @@ export const sbGoalsApi = {
       await run(
         sb()
           .from('goals')
-          .insert({ name: input.name, target: input.target, saved: input.saved, deadline: input.deadline ?? null, icon: input.icon, started_at: startedAt })
+          .insert({ name: input.name, target: input.target, saved: input.saved, deadline: input.deadline ?? null, icon: input.icon, started_at: startedAt, account_id: input.accountId ?? null })
           .select()
           .single(),
       ),
@@ -498,8 +511,23 @@ export const sbGoalsApi = {
   remove: async (id: string) => {
     await run(sb().from('goals').delete().eq('id', id))
   },
-  deposit: async (goalId: string, amount: number, date: string) =>
-    toDeposit(await run(sb().from('goal_deposits').insert({ goal_id: goalId, amount, date }).select().single())),
+  saveMoves: async (tx: TransactionInput | null, moves: GoalMoveInput[], date: string) => {
+    const r = (await run(
+      sb().rpc('save_goal_moves', {
+        p_tx: tx ? fromTx(tx) : null,
+        p_moves: moves.map((m) => ({ goal_id: m.goalId, kind: m.kind, amount: m.amount })),
+        p_date: date,
+      }),
+    )) as unknown as { tx: Row<'transactions'> | null; moves: Row<'goal_deposits'>[] }
+    return { tx: r.tx ? toTx(r.tx) : null, moves: r.moves.map(toDeposit) }
+  },
+  link: async (goal: Goal, accountId: string, amount: number) => {
+    const r = (await run(sb().rpc('link_goal', { p_goal: goal.id, p_account: accountId, p_amount: amount }))) as unknown as {
+      goal: Row<'goals'>
+      move: Row<'goal_deposits'> | null
+    }
+    return { goal: toGoal(r.goal), move: r.move ? toDeposit(r.move) : null }
+  },
   deposits: async (goalId: string) => {
     const me = await uid()
     return (await all((a, b) => sb().from('goal_deposits').select('*').eq('user_id', me).eq('goal_id', goalId).order('date', { ascending: false }).order('id').range(a, b))).map(toDeposit)
@@ -564,13 +592,15 @@ export const sbRulesApi = {
 
 /* --------------------------------------------------------------- contas */
 
+const yieldFields = (a: AccountInput) => ({ yield_kind: a.yieldKind ?? null, yield_value: a.yieldValue ?? null, yield_kept: a.yieldKept ?? null })
+
 export const sbAccountsApi = {
   create: async (input: AccountInput) =>
     toAccount(
       await run(
         sb()
           .from('accounts')
-          .insert({ name: input.name, nickname: input.nickname ?? null, kind: input.kind, starting_balance: input.startingBalance, parent_id: input.parentId ?? null })
+          .insert({ name: input.name, nickname: input.nickname ?? null, kind: input.kind, starting_balance: input.startingBalance, parent_id: input.parentId ?? null, ...yieldFields(input) })
           .select()
           .single(),
       ),
@@ -587,6 +617,7 @@ export const sbAccountsApi = {
             starting_balance: a.startingBalance,
             reconciled_on: a.reconciledOn ?? null,
             reconciled_balance: a.reconciledBalance ?? null,
+            ...yieldFields(a),
           })
           .eq('id', a.id)
           .select()

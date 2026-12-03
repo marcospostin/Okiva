@@ -637,6 +637,9 @@ const FAQ = [
   { q: 'Como funciona a compra parcelada?', a: 'Cada parcela entra no mês dela. Uma compra de R$ 600 em 10x conta R$ 60 por mês no teto, e os meses seguintes aparecem como "previsto".' },
   { q: 'O que é "sem categoria"?', a: 'Gastos que ninguém sabe de onde são, como nomes de CNPJ na fatura. Eles contam no total do mês e ficam sinalizados até você escolher uma categoria.' },
   { q: 'Como cadastro meu salário todo mês?', a: 'Em Adicionar, escolha Receita e ligue "Repetir todo mês". Ele entra sozinho no dia marcado.' },
+  { q: 'Onde fica o dinheiro das metas?', a: 'Sempre em uma conta ou subconta sua. A meta é uma parte desse dinheiro, e várias metas podem dividir a mesma conta. Guardar traz dinheiro de outra conta ou só separa o que já está lá; o saldo total não muda.' },
+  { q: 'Como o app calcula quanto tempo falta para a meta?', a: 'Usa a média do que você guardou nos últimos 6 meses e, se você informar, o rendimento da conta com juros compostos. É uma estimativa. Quando o banco render, toque em Atualizar valor na meta.' },
+  { q: 'E quando eu saco dinheiro?', a: 'Lance o saque como um gasto no Pix, com a categoria do que vai comprar. Assim nada conta duas vezes.' },
   { q: 'Meus dados estão seguros?', a: 'Cada pessoa só acessa os próprios dados, protegidos no banco. Veja a Política de privacidade em Conta.' },
 ]
 

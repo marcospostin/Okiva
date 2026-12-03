@@ -105,7 +105,7 @@ export default function Invoice() {
               category: it.category,
               amount: it.amount,
               date: it.date,
-              method: card ? { type: 'card', cardId: card.id } : { type: 'cash' },
+              method: card ? { type: 'card', cardId: card.id } : { type: 'pix' },
               source: 'fatura',
             })),
             ongoing: parceladas.map((it) => ({
@@ -197,7 +197,7 @@ export default function Invoice() {
       ? state.invoices.some((i) => monthKey(i.importedAt) === currentMonth() && i.accountId === accountId)
       : state.invoices.some((i) => monthKey(i.importedAt) === currentMonth() && i.cardId === (cardId || null) && !i.accountId) ||
       state.transactions.some(
-        (t) => t.source === 'fatura' && monthKey(t.date) === currentMonth() && (cardId ? t.method.type === 'card' && t.method.cardId === cardId : t.method.type === 'cash'),
+        (t) => t.source === 'fatura' && monthKey(t.date) === currentMonth() && (cardId ? t.method.type === 'card' && t.method.cardId === cardId : t.method.type !== 'card' && !t.accountId),
       ))
 
   return (
@@ -302,7 +302,7 @@ export default function Invoice() {
                       ? accountLabel(state, accountId)
                       : (() => {
                           const c = state.cards.find((x) => x.id === cardId)
-                          return c ? cardLabel(c) : 'sem cartão (Dinheiro)'
+                          return c ? cardLabel(c) : 'sem cartão'
                         })()}
                   </span>
                 </span>

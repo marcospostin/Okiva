@@ -171,7 +171,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
         <DetailRows
           rows={[
             ['Arquivo', inv.fileName],
-            statement ? ['Conta', accountLabel(state, inv.accountId!)] : ['Cartão', card ? cardLabel(card) : 'Sem cartão (Dinheiro)'],
+            statement ? ['Conta', accountLabel(state, inv.accountId!)] : ['Cartão', card ? cardLabel(card) : 'Sem cartão'],
             [statement ? 'Importado em' : 'Importada em', longDate(inv.importedAt)],
             ...(statement ? [] : [['Total da fatura', privateMoney(brl(inv.total), hidden)] as [string, string]]),
             ['Lançamentos', `${txs.length} · ${statement ? (sum < 0 ? '− ' : '+ ') : ''}${privateMoney(brl(Math.abs(sum)), hidden)}`],

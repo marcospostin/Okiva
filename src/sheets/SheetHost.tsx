@@ -3,6 +3,8 @@ import { BugReportSheet, ChangeEmailSheet, ChangePasswordSheet, HelpSheet, Notif
 import { AnticipateSheet, BankAccountSheet, CapAlertSheet, CategorizeSheet, ReportDetailSheet, EditEntrySheet, EntrySheet, OngoingInstallmentSheet, PayInvoiceSheet, ReconcileSheet, TransferSheet, RecurrenceSheet, TransactionSheet } from './MoneySheets'
 import { CardSheet, InvoiceImportSheet } from './host/cards'
 import { DepositSheet, GoalSheet, SaveSheet } from './host/goals'
+import { GoalDetailSheet, WithdrawSheet } from './host/goalDetail'
+import { GoalPartsSheet, LinkGoalSheet, YieldSheet } from './host/goalPlace'
 import { IncomeSheet } from './host/income'
 import { BudgetSheet, CapSheet, CategoriesSheet, CategorySheet } from './host/budget'
 import { BalanceSheet, PlusSheet } from './host/misc'
@@ -42,7 +44,7 @@ function SheetSwitch({ sheet, close }: { sheet: SheetState; close: () => void })
     case 'transfer':
       return <TransferSheet close={close} id={sheet.id} from={sheet.from} to={sheet.to} />
     case 'reconcile':
-      return <ReconcileSheet close={close} accountId={sheet.accountId} cardId={sheet.cardId} />
+      return <ReconcileSheet close={close} accountId={sheet.accountId} cardId={sheet.cardId} back={sheet.back} />
     case 'recurrence':
       return <RecurrenceSheet close={close} id={sheet.id} />
     case 'reportDetail':
@@ -59,6 +61,16 @@ function SheetSwitch({ sheet, close }: { sheet: SheetState; close: () => void })
       return <GoalSheet close={close} id={sheet.id} />
     case 'save':
       return <SaveSheet close={close} goalId={sheet.goalId} />
+    case 'goalDetail':
+      return <GoalDetailSheet close={close} id={sheet.id} />
+    case 'withdraw':
+      return <WithdrawSheet close={close} goalId={sheet.goalId} />
+    case 'linkGoal':
+      return <LinkGoalSheet close={close} goalId={sheet.goalId} />
+    case 'goalParts':
+      return <GoalPartsSheet close={close} accountId={sheet.accountId} back={sheet.back} />
+    case 'yield':
+      return <YieldSheet close={close} accountId={sheet.accountId} back={sheet.back} />
     case 'budget':
       return <BudgetSheet close={close} category={sheet.category} />
     case 'income':

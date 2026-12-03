@@ -33,6 +33,9 @@ export type TransactionInput = Omit<Transaction, 'id'>
 export type CardInput = Pick<Card, 'bank' | 'nickname' | 'last4' | 'limit' | 'openingInvoice' | 'dueDay'> & { color?: Card['color'] }
 export type GoalInput = Omit<Goal, 'id' | 'startedAt' | 'initialSaved' | 'deposited'> & { featured?: boolean }
 
+/** Movimento de meta, com sinal: depósito e rendimento positivos, retirada negativa. */
+export type GoalMoveInput = Pick<GoalDeposit, 'goalId' | 'amount'> & { kind: NonNullable<GoalDeposit['kind']> }
+
 export interface ImportInvoiceInput {
   cardId: string | null
   /** Extrato de conta: os lançamentos entram nesta conta (cardId fica null) */
@@ -191,9 +194,25 @@ const goalsRest = {
   /** DELETE /api/goals/:id */
   remove: (id: string): Promise<void> => (USE_MOCK ? mock(undefined) : request('DELETE', `/api/goals/${id}`)),
 
-  /** POST /api/goals/:id/deposits — { amount, date }. O servidor soma em saved e deposited. */
-  deposit: (goalId: string, amount: number, date: string): Promise<GoalDeposit> =>
-    USE_MOCK ? mock({ id: uid(), goalId, amount, date }) : request('POST', `/api/goals/${goalId}/deposits`, { amount, date }),
+  /**
+   * POST /api/goals/moves — move dinheiro e metas em uma operação só: tx (transferência, gasto ou rendimento;
+   * null = só reservar ou liberar) e a parte de cada meta nele. O servidor confere conta e valor livre.
+   */
+  saveMoves: (tx: TransactionInput | null, moves: GoalMoveInput[], date: string): Promise<{ tx: Transaction | null; moves: GoalDeposit[] }> => {
+    if (!USE_MOCK) return request('POST', '/api/goals/moves', { tx, moves, date })
+    const saved = tx ? { ...tx, id: uid() } : null
+    return mock({ tx: saved, moves: moves.map((m) => ({ ...m, id: uid(), date, transactionId: saved?.id })) })
+  },
+
+  /** PUT /api/goals/:id/account — onde está o dinheiro da meta e quanto dele é dela. */
+  link: (goal: Goal, accountId: string, amount: number): Promise<{ goal: Goal; move: GoalDeposit | null }> => {
+    if (!USE_MOCK) return request('PUT', `/api/goals/${goal.id}/account`, { accountId, amount })
+    const diff = round2(amount - goal.saved)
+    return mock({
+      goal: { ...goal, accountId, saved: amount },
+      move: diff ? { id: uid(), goalId: goal.id, kind: 'adjust' as const, amount: diff, date: today() } : null,
+    })
+  },
 
   /** GET /api/goals/:id/deposits — histórico (mais recente primeiro). Já vem no snapshot. */
   deposits: (goalId: string, fallback: GoalDeposit[]): Promise<GoalDeposit[]> =>

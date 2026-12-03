@@ -92,13 +92,16 @@ Validação esperada: `last4` = 4 dígitos, `limit > 0`, `dueDay` 1–31. Fatura
 | POST | `/api/goals` | `{ name, target, saved, deadline?, icon, featured? }` | `Goal` |
 | PUT | `/api/goals/:id` | `Goal & { featured? }` | `Goal` |
 | DELETE | `/api/goals/:id` | — | `204` |
-| POST | `/api/goals/:id/deposits` | `{ amount, date }` | `GoalDeposit` |
+| POST | `/api/goals/moves` | `{ tx \| null, moves: [{ goalId, kind, amount }], date }` | `{ tx \| null, moves: GoalDeposit[] }` (uma operação só) |
+| PUT | `/api/goals/:id/account` | `{ accountId, amount }` | `{ goal, move \| null }` |
 | GET | `/api/goals/:id/deposits` | — | `GoalDeposit[]` (também vem no snapshot) |
 | PUT | `/api/goals/:id/deposits/:depositId` | `GoalDeposit` | `GoalDeposit` |
 | DELETE | `/api/goals/:id/deposits/:depositId` | — | `204` |
 
-`Goal = { id, name, target, saved, deadline?, icon, startedAt, initialSaved, deposited }`
-`GoalDeposit = { id, goalId, amount, date }`
+`Goal = { id, name, target, saved, deadline?, icon, startedAt, initialSaved, deposited, accountId? }`
+`GoalDeposit = { id, goalId, kind, amount, date, transactionId? }` (kind: deposit, withdraw, yield, adjust; amount com sinal)
+
+Todo dinheiro está em uma conta: a meta é uma parte do saldo de `accountId`. Guardar mais do que o livre é recusado; gastar o reservado só avisa.
 
 Criar, editar ou excluir depósito aplica a diferença em `saved` e `deposited` da meta. Excluir a meta exclui os depósitos dela.
 Na criação, `saved` vira `initialSaved` e `deposited = 0` (a média mensal só conta depósitos). Só existe uma meta principal: `featured: true` troca a anterior.

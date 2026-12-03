@@ -55,6 +55,24 @@ const EXAMPLE_DEPOSITS: GoalDeposit[] = [
   ...monthlyDeposits('carro', 750, 12),
 ].sort(byDateDesc)
 
+/** Guardar é uma transferência da conta para a subconta da meta (ligada ao depósito). */
+const GOAL_ACCOUNT: Record<string, string> = { japao: 'sub_viagem', reserva: 'sub_reserva', curso: 'sub_planos', carro: 'sub_planos' }
+const GOAL_TRANSFERS: Transaction[] = EXAMPLE_DEPOSITS.map((d) => ({
+  id: `tr_${d.id}`,
+  kind: 'transfer',
+  name: 'Guardar para a meta',
+  category: null,
+  method: { type: 'pix' },
+  accountId: 'conta_principal',
+  transferAccountId: GOAL_ACCOUNT[d.goalId],
+  date: d.date,
+  amount: d.amount,
+  source: 'manual',
+}))
+const ALL_TRANSACTIONS = [...EXAMPLE_TRANSACTIONS, ...GOAL_TRANSFERS].sort(byDateDesc)
+const totalTo = (id: string) => GOAL_TRANSFERS.filter((t) => t.transferAccountId === id).reduce((s, t) => s + t.amount, 0)
+const LINKED_DEPOSITS = EXAMPLE_DEPOSITS.map((d) => ({ ...d, transactionId: `tr_${d.id}` }))
+
 export const DEMO_USER = { name: 'Lucas', email: 'lucas@okiva.app' }
 
 /** Data copied from the site screens, treated as if Lucas typed it. */
@@ -63,15 +81,18 @@ export const initialState: AppState = {
   stage: 2,
   hideBalance: false,
   startingBalance: 0,
-  transactions: EXAMPLE_TRANSACTIONS,
-  // Saldo de R$ 14.500 depois dos exemplos: gastos no cartão só saem do saldo ao pagar a fatura
+  transactions: ALL_TRANSACTIONS,
+  // Conta corrente com R$ 14.500 depois dos exemplos (as metas ficam nas subcontas): gastos no cartão só saem do saldo ao pagar a fatura
   accounts: [
     {
       id: 'conta_principal',
       name: 'Principal',
       kind: 'checking',
-      startingBalance: 14500 + EXAMPLE_TRANSACTIONS.filter((t) => t.method.type !== 'card').reduce((sum, t) => sum + t.amount, 0),
+      startingBalance: 14500 + EXAMPLE_TRANSACTIONS.filter((t) => t.method.type !== 'card').reduce((sum, t) => sum + t.amount, 0) + GOAL_TRANSFERS.reduce((sum, t) => sum + t.amount, 0),
     },
+    { id: 'sub_viagem', name: 'Caixinha viagem', kind: 'savings', parentId: 'conta_principal', startingBalance: 13600 - totalTo('sub_viagem'), yieldKind: 'cdi', yieldValue: 100 },
+    { id: 'sub_reserva', name: 'Reserva', kind: 'savings', parentId: 'conta_principal', startingBalance: 7200 - totalTo('sub_reserva'), yieldKind: 'cdi', yieldValue: 100 },
+    { id: 'sub_planos', name: 'Caixinha planos', kind: 'savings', parentId: 'conta_principal', startingBalance: 16700 - totalTo('sub_planos'), yieldKind: 'poupanca' },
   ],
   recurrences: [],
   cards: [
@@ -82,13 +103,13 @@ export const initialState: AppState = {
   cardOrder: ['viagem', 'salario', 'principal'],
   goals: [
     // R$ 600/mês × 15 meses + R$ 4.600 iniciais → faltam R$ 6.400 → 11 meses
-    { id: 'japao', name: 'Viagem ao Japão', target: 20000, saved: 13600, initialSaved: 4600, deposited: 9000, deadline: '2027-12', icon: 'plane', startedAt: monthsAgo(14) },
+    { id: 'japao', accountId: 'sub_viagem', name: 'Viagem ao Japão', target: 20000, saved: 13600, initialSaved: 4600, deposited: 9000, deadline: '2027-12', icon: 'plane', startedAt: monthsAgo(14) },
     // R$ 400/mês × 12 meses + R$ 2.400 iniciais → faltam R$ 2.800 → 7 meses
-    { id: 'reserva', name: 'Reserva', target: 10000, saved: 7200, initialSaved: 2400, deposited: 4800, icon: 'shield', startedAt: monthsAgo(11) },
+    { id: 'reserva', accountId: 'sub_reserva', name: 'Reserva', target: 10000, saved: 7200, initialSaved: 2400, deposited: 4800, icon: 'shield', startedAt: monthsAgo(11) },
     // R$ 200/mês × 10 meses + R$ 700 iniciais → faltam R$ 300 → 2 meses
-    { id: 'curso', name: 'Curso', target: 3000, saved: 2700, initialSaved: 700, deposited: 2000, icon: 'book', startedAt: monthsAgo(9) },
+    { id: 'curso', accountId: 'sub_planos', name: 'Curso', target: 3000, saved: 2700, initialSaved: 700, deposited: 2000, icon: 'book', startedAt: monthsAgo(9) },
     // R$ 750/mês × 12 meses + R$ 5.000 iniciais → faltam R$ 56.000 → 75 meses
-    { id: 'carro', name: 'Carro novo', target: 70000, saved: 14000, initialSaved: 5000, deposited: 9000, icon: 'car', startedAt: monthsAgo(11) },
+    { id: 'carro', accountId: 'sub_planos', name: 'Carro novo', target: 70000, saved: 14000, initialSaved: 5000, deposited: 9000, icon: 'car', startedAt: monthsAgo(11) },
   ],
   featuredGoalId: 'japao',
   budget: {
@@ -99,6 +120,6 @@ export const initialState: AppState = {
   categoriesSeeded: true,
   categoryRules: [],
   notificationPrefs: { invoice_due: true, cap_alert: true, uncategorized: true, recurrence: false, weekly_summary: false, news: false },
-  deposits: EXAMPLE_DEPOSITS,
+  deposits: LINKED_DEPOSITS,
   invoices: [],
 }

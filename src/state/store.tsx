@@ -6,6 +6,7 @@ import { DEMO_USER, initialState, today } from '../data/mock'
 import { restoreSession, sessionEmail, signOut } from '../services/auth'
 import { monthKey, toISO, shiftMonth, byDateDesc, daysLeftIn } from '../lib/format'
 import { cardLabel } from '../lib/labels'
+import { applyMoves, isSoleTransfer } from '../lib/goals'
 import { accountEffect, adjustInvoice, balanceEffect, ensureAccounts, isExpense, kindOf, processDueLocal, round2 } from '../lib/ledger'
 import type { Account, AppState, Budget, CapAlert, Card, CategoryId, CategoryRule, CustomCategory, Goal, GoalDeposit, InvoiceImport, NotificationPrefs, Recurrence, Stage, Transaction, User } from '../types'
 
@@ -43,7 +44,10 @@ type Action =
   | { type: 'deleteCard'; id: string }
   | { type: 'cycleCards' }
   | { type: 'saveGoal'; goal: Goal; featured?: boolean }
-  | { type: 'deposit'; deposit: GoalDeposit }
+  /** Lançamento (ou nenhum) com a parte de cada meta nele */
+  | { type: 'goalMoves'; tx: Transaction | null; moves: GoalDeposit[] }
+  /** Onde está o dinheiro da meta: `goal` já vem com o guardado certo */
+  | { type: 'linkGoal'; goal: Goal; move: GoalDeposit | null }
   | { type: 'feature'; goalId: string }
   | { type: 'setCap'; category: CategoryId; value: number }
   | { type: 'setBudgetTotal'; value: number }
@@ -71,13 +75,14 @@ type Action =
 /** Keeps a card's invoice in sync: posted card expenses add, invoice payments subtract. */
 const invoiceOf = (cards: Card[], tx: Transaction, sign: 1 | -1) => adjustInvoice(cards, tx, sign, todayISO())
 
-/** A deposit changes both the saved amount and the deposit total that drives the monthly average. */
-function addToGoal(goals: Goal[], goalId: string, delta: number) {
-  return goals.map((g) =>
-    g.id === goalId ? { ...g, saved: Math.max(0, g.saved + delta), deposited: Math.max(0, (g.deposited ?? 0) + delta) } : g,
-  )
+/** Lançamentos apagados levam junto os movimentos de meta ligados a eles (mesma regra do banco). */
+function dropMovesOf(state: AppState, gone: (t: Transaction) => boolean): Pick<AppState, 'goals' | 'deposits'> {
+  const linked = state.deposits.filter((d) => d.transactionId)
+  if (!linked.length) return { goals: state.goals, deposits: state.deposits }
+  const ids = new Set(state.transactions.filter(gone).map((t) => t.id))
+  const moves = linked.filter((d) => ids.has(d.transactionId!))
+  return { goals: applyMoves(state.goals, moves, -1), deposits: moves.length ? state.deposits.filter((d) => !moves.includes(d)) : state.deposits }
 }
-
 
 function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
@@ -129,6 +134,7 @@ function reducer(state: AppState, action: Action): AppState {
       if (!prev) return state
       return {
         ...state,
+        ...dropMovesOf(state, (t) => t.id === action.id),
         transactions: state.transactions.filter((t) => t.id !== action.id),
         cards: invoiceOf(state.cards, prev, -1),
       }
@@ -169,6 +175,12 @@ function reducer(state: AppState, action: Action): AppState {
           .filter((t) => !between(t))
           .map((t) => move(t.transferAccountId === gone.id ? { ...t, transferAccountId: target.id } : t)),
         recurrences: state.recurrences.map(move),
+        // As metas vão junto com o dinheiro; transferências entre as duas contas somem, mas o guardado fica
+        goals: state.goals.map(move),
+        deposits: state.deposits.map((d) => {
+          const t = d.transactionId ? state.transactions.find((x) => x.id === d.transactionId) : undefined
+          return t && between(t) ? { ...d, transactionId: undefined } : d
+        }),
       }
     }
     case 'saveRecurrence': {
@@ -213,6 +225,7 @@ function reducer(state: AppState, action: Action): AppState {
       }
       return {
         ...state,
+        ...dropMovesOf(state, (t) => t.invoiceId === inv.id),
         transactions: state.transactions.filter((t) => t.invoiceId !== inv.id),
         // Desfaz só o que a importação mudou (total − fatura de antes), sem apagar o que entrou depois
         cards: state.cards
@@ -269,7 +282,7 @@ function reducer(state: AppState, action: Action): AppState {
             if (g.id !== goal.id) return g
             // Editing "Já guardado" changes the starting amount, never the deposit history
             const deposited = g.deposited ?? 0
-            return { ...g, ...goal, deposited, initialSaved: Math.max(0, goal.saved - deposited) }
+            return { ...g, ...goal, deposited, initialSaved: Math.max(0, round2((g.initialSaved ?? 0) + goal.saved - g.saved)) }
           }),
           featuredGoalId,
         }
@@ -277,24 +290,37 @@ function reducer(state: AppState, action: Action): AppState {
       // The amount typed on creation is what the person already had: average starts at zero
       return { ...state, goals: [...state.goals, goal], featuredGoalId }
     }
-    case 'deposit': {
-      const d = action.deposit
-      return { ...state, goals: addToGoal(state.goals, d.goalId, d.amount), deposits: [d, ...state.deposits] }
-    }
+    case 'goalMoves':
+      return {
+        ...state,
+        ...(action.tx ? { transactions: [action.tx, ...state.transactions], cards: invoiceOf(state.cards, action.tx, 1) } : {}),
+        goals: applyMoves(state.goals, action.moves, 1),
+        deposits: [...action.moves, ...state.deposits].sort(byDateDesc),
+      }
+    case 'linkGoal':
+      return {
+        ...state,
+        goals: state.goals.map((g) => (g.id === action.goal.id ? action.goal : g)),
+        deposits: action.move ? [action.move, ...state.deposits] : state.deposits,
+      }
     case 'updateDeposit': {
       const prev = state.deposits.find((d) => d.id === action.deposit.id)
       if (!prev) return state
       const d = action.deposit
       return {
         ...state,
-        goals: addToGoal(state.goals, d.goalId, d.amount - prev.amount),
+        goals: applyMoves(applyMoves(state.goals, [prev], -1), [d], 1),
+        // A transferência que é só deste movimento acompanha (valor e data)
+        transactions: state.transactions.map((t) =>
+          t.id === prev.transactionId && isSoleTransfer(state.deposits, prev, t) ? { ...t, amount: Math.abs(d.amount), date: d.date } : t,
+        ),
         deposits: state.deposits.map((x) => (x.id === d.id ? d : x)).sort(byDateDesc),
       }
     }
     case 'deleteDeposit': {
       const prev = state.deposits.find((d) => d.id === action.id)
       if (!prev) return state
-      return { ...state, goals: addToGoal(state.goals, prev.goalId, -prev.amount), deposits: state.deposits.filter((d) => d.id !== prev.id) }
+      return { ...state, goals: applyMoves(state.goals, [prev], -1), deposits: state.deposits.filter((d) => d.id !== prev.id) }
     }
     case 'deleteCategory': {
       const caps = { ...state.budget.caps }
@@ -651,19 +677,6 @@ export function daysUntilDue(card: Card) {
   if (due < t) due = dueIn(t.getFullYear(), t.getMonth() + 1, card.dueDay)
   return Math.round((+due - +t) / 864e5)
 }
-
-/** Monthly saving average since the goal started, and months left at that pace. */
-export function goalPace(goal: Goal) {
-  const [y, m] = (goal.startedAt ?? currentMonth()).split('-').map(Number)
-  const t = today()
-  const months = Math.max(1, (t.getFullYear() - y) * 12 + (t.getMonth() + 1 - m) + 1)
-  const average = (goal.deposited ?? 0) / months
-  const remaining = Math.max(0, goal.target - goal.saved)
-  // null = no deposit yet, so there is no pace to project
-  const monthsLeft = remaining === 0 ? 0 : average > 0 ? Math.ceil(remaining / average) : null
-  return { average, monthsLeft }
-}
-
 
 export type { Budget }
 /** Nomes de conta e cartão moraram aqui antes; continuam disponíveis por este arquivo. */

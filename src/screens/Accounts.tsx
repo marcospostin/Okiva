@@ -7,6 +7,9 @@ import { accountKindLabel, incomeLabel, kindOf, nextDate } from '../lib/ledger'
 import { movementAmount, movementSubtitle } from '../lib/movements'
 import { searchTransactions } from '../lib/search'
 import { accountBalance, accountLabel, accountTotal, accountTransactions, balanceOf, subaccounts, todayISO, topAccounts, useStore } from '../state/store'
+import { accountFree, accountGoals, accountReserved } from '../state/goals'
+import { OvercommitNotice, RateSuggestion, yieldText } from '../sheets/host/goalPlace'
+import { GoalIcon } from '../components/icons'
 import { useUI } from '../state/ui'
 import type { Account, AppState, Transaction } from '../types'
 import { TxIcon } from '../components/TxIcon'
@@ -169,6 +172,7 @@ function AccountDetail({ account, onBack, onOpen }: { account: Account; onBack: 
   const own = accountBalance(state, account.id)
   const total = isSub ? own : accountTotal(state, account.id)
   const allMovements = accountTransactions(state, account.id).filter((t) => t.date <= today)
+  const goals = accountGoals(state, account.id)
   const [query, setQuery] = useState('')
   const searching = query.trim().length > 0
   const movements = searchTransactions(state, allMovements, query)
@@ -232,6 +236,52 @@ function AccountDetail({ account, onBack, onOpen }: { account: Account; onBack: 
               </div>
             </div>
 
+            <OvercommitNotice accountId={account.id} />
+            <RateSuggestion accountId={account.id} />
+            <button
+              type="button"
+              onClick={() => openSheet({ type: 'yield', accountId: account.id })}
+              className="flex items-center justify-between gap-3 rounded-[22px] bg-esk-elevated px-5 py-4 text-left transition hover:bg-esk-hover"
+            >
+              <span className="flex min-w-0 flex-col">
+                <span className="font-sat text-[15px] font-medium text-white">Rendimento</span>
+                <span className="font-sat text-[12px] text-esk-subtle">Usado só na previsão das metas</span>
+              </span>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="min-w-0 text-right font-sat text-[14px] font-medium text-white">{yieldText(account)}</span>
+                <ChevronRight size={16} className="shrink-0 text-esk-subtle" aria-hidden />
+              </span>
+            </button>
+
+            {goals.length > 0 && (
+              <div className="flex flex-col gap-3">
+                <SectionHeader
+                  title={isSub || !subs.length ? 'Metas aqui' : `Metas em ${accountKindLabel(account.kind)}`}
+                  action={
+                    <button type="button" onClick={() => openSheet({ type: 'goalParts', accountId: account.id })} className="font-sat text-[14px] font-medium text-esk-lime">
+                      Ajustar
+                    </button>
+                  }
+                />
+                <ListPanel>
+                  {goals.map((g, i) => (
+                    <ListRow
+                      key={g.id}
+                      index={i}
+                      onClick={() => openSheet({ type: 'goalDetail', id: g.id })}
+                      icon={<GoalIcon icon={g.icon} />}
+                      title={g.name}
+                      subtitle={`Meta de ${privateMoney(brl(g.target), hidden)}`}
+                      value={privateMoney(brl(g.saved), hidden)}
+                    />
+                  ))}
+                </ListPanel>
+                <p className="px-1 font-sat text-[13px] leading-[1.4] text-esk-muted">
+                  Em metas {privateMoney(brl(accountReserved(state, account.id)), hidden)} · Livre {privateMoney(brl(Math.max(0, accountFree(state, account.id))), hidden)}
+                </p>
+              </div>
+            )}
+
             {!isSub && (
               <div className="flex flex-col gap-3">
                 <SectionHeader title="Subcontas" />
@@ -285,7 +335,7 @@ function AccountDetail({ account, onBack, onOpen }: { account: Account; onBack: 
             {allMovements.length === 0 ? (
               <EmptyState
                 title={isSub ? 'Nada nesta subconta ainda' : 'Nada nesta conta ainda'}
-                text={isSub ? 'Use "Mover" para guardar dinheiro aqui. Rendimentos entram por "Conferir".' : 'Receitas, gastos no Pix ou em dinheiro, transferências e pagamentos de fatura aparecem aqui.'}
+                text={isSub ? 'Use "Mover" para guardar dinheiro aqui. Rendimentos entram por "Conferir".' : 'Receitas, gastos no Pix, transferências e pagamentos de fatura aparecem aqui.'}
               />
             ) : movements.length === 0 ? (
               <EmptyState title={`Nada com “${query.trim()}”`} text="Tente parte do nome, um valor (45,90 ou >100) ou uma data (12/11, novembro)." />

@@ -15,7 +15,8 @@ import { isExpense } from '../lib/ledger'
 import { categoryMeta } from '../data/categories'
 import { today } from '../data/mock'
 import { brlShort, monthKey, monthName, toISO } from '../lib/format'
-import { balanceOf, cardShort, currentMonth, goalPace, monthSummary, previousMonth } from '../state/store'
+import { balanceOf, cardShort, currentMonth, monthSummary, previousMonth, todayISO } from '../state/store'
+import { goalAverage } from '../lib/goals'
 import type { AppState, CategoryId } from '../types'
 import { ApiError, request, USE_AI_MOCK } from './http'
 
@@ -130,7 +131,7 @@ export function buildContext(state: AppState): AssistantContext {
     budget: state.budget.total,
     byCategory: summary.byCategory,
     cards: state.cards.map(({ nickname, invoice, limit, dueDay }) => ({ nickname, invoice, limit, dueDay })),
-    goals: state.goals.map((g) => ({ name: g.name, target: g.target, saved: g.saved, monthlyAverage: goalPace(g).average, featured: g.id === state.featuredGoalId })),
+    goals: state.goals.map((g) => ({ name: g.name, target: g.target, saved: g.saved, monthlyAverage: goalAverage(g, state.deposits, todayISO()), featured: g.id === state.featuredGoalId })),
     subscriptions: summary.transactions.filter((t) => isExpense(t) && t.category === 'assinaturas').map((t) => ({ name: t.name, amount: t.amount })),
   }
 }
@@ -257,7 +258,7 @@ function deliveryOf(state: AppState, key: string) {
 function tripPlan(state: AppState, extraPerMonth: number) {
   const goal = state.goals.find((g) => g.id === state.featuredGoalId) ?? state.goals[0]
   if (!goal) return null
-  const pace = goalPace(goal).average || 500 // fallback before the first deposit
+  const pace = goalAverage(goal, state.deposits, todayISO()) || 500 // fallback before the first deposit
   const remaining = Math.max(0, goal.target - goal.saved)
   const now = Math.round(remaining / pace)
   const faster = Math.round(remaining / (pace + extraPerMonth))

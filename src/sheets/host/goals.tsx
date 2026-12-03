@@ -1,16 +1,18 @@
 /**
- * Metas: criar/editar meta, guardar dinheiro e histórico de depósitos.
+ * Metas: criar/editar meta, guardar dinheiro e corrigir um item do histórico.
  */
 import { useState } from 'react'
-import { ChevronRight } from 'lucide-react'
-import { Chip, cx, Field, inputClass, MoneyInput, PrimaryButton, Sheet, Switch } from '../../components/ui'
-import { brl, brlShort, isValidDate, longDate, MIN_DATE, pct, privateMoney } from '../../lib/format'
-import { currentMonth, todayISO, useStore } from '../../state/store'
-import { goalsApi } from '../../services/finance'
+import { Chip, Field, inputClass, LinkButton, MoneyInput, PrimaryButton, Sheet, Switch } from '../../components/ui'
+import { brl, brlShort, isValidDate, MIN_DATE, pct, privateMoney } from '../../lib/format'
+import { isSoleTransfer, moveKind } from '../../lib/goals'
+import { accountFree, goalAccount } from '../../state/goals'
+import { accountLabel, currentMonth, todayISO, useStore } from '../../state/store'
+import { goalsApi, transactionsApi } from '../../services/finance'
 import { useMutation } from '../../state/useMutation'
 import { useUI } from '../../state/ui'
-import { ConfirmDelete, useLast } from '../MoneySheets'
-import type { Goal } from '../../types'
+import { accountOptions, ConfirmDelete, useLast } from '../money/common'
+import type { Goal, Transaction } from '../../types'
+import { emptyPlace, placeError, PlaceFields, usePlace, yieldError, YieldFields, type Place, type YieldValue } from './goalPlace'
 
 const GOAL_ICONS: Goal['icon'][] = ['plane', 'shield', 'book', 'car', 'target', 'home']
 
@@ -18,35 +20,58 @@ export function GoalSheet({ close, id }: { close: () => void; id?: string }) {
   const { state, dispatch } = useStore()
   const { openSheet } = useUI()
   const { run, pending } = useMutation()
+  const hidden = state.hideBalance
   const goal = useLast(id ? state.goals.find((g) => g.id === id) : undefined)
-  const isMain = !!goal && state.featuredGoalId === goal.id
+  const [isMain] = useState(!!goal && state.featuredGoalId === goal.id)
   const [makeMain, setMakeMain] = useState(isMain || (!goal && state.goals.length === 0))
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [name, setName] = useState(goal?.name ?? '')
   const [target, setTarget] = useState(goal?.target ?? 0)
   const [saved, setSaved] = useState(goal?.saved ?? 0)
   const [deadline, setDeadline] = useState(goal?.deadline ?? '')
+  const [place, setPlace] = useState<Place>(emptyPlace)
+  const [yieldValue, setYield] = useState<YieldValue>({})
   const [tries, setTries] = useState(0)
+  const resolve = usePlace()
+  const free = place.fresh ? place.balance : place.accountId ? Math.max(0, accountFree(state, place.accountId)) : 0
+  const placeReady = place.fresh || !!place.accountId
+  // Meta antiga, sem lugar: o guardado ainda pode ser corrigido aqui
+  const loose = !!goal && !goal.accountId
   const errors = {
     name: !name.trim() ? 'Dê um nome à meta.' : undefined,
     target: target <= 0 ? 'Informe o valor alvo.' : undefined,
-    deadline: deadline && deadline < currentMonth() ? 'Escolha um mês a partir de agora.' : undefined,
+    deadline: deadline && deadline < currentMonth() && deadline !== goal?.deadline ? 'Escolha um mês a partir de agora.' : undefined,
+    place: goal ? undefined : placeError(place),
+    saved: !goal && placeReady && saved > free ? `Não há esse valor livre. O livre é ${privateMoney(brl(free), hidden)}.` : undefined,
+    yieldValue: !goal && place.fresh ? yieldError(yieldValue) : undefined,
   }
   const show = (e?: string) => (tries ? e : undefined)
+  const back = () => (goal && state.goals.some((g) => g.id === goal.id) ? openSheet({ type: 'goalDetail', id: goal.id }) : close())
 
   async function save() {
     setTries((n) => n + 1)
-    if (errors.name || errors.target || errors.deadline) return
-    const fields = { name: name.trim(), target, saved, deadline: deadline || undefined, icon: goal?.icon ?? GOAL_ICONS[state.goals.length % GOAL_ICONS.length] }
+    if (Object.values(errors).some(Boolean)) return
+    const fields = {
+      name: name.trim(),
+      target,
+      saved: goal && !loose ? goal.saved : saved,
+      deadline: deadline || undefined,
+      icon: goal?.icon ?? GOAL_ICONS[state.goals.length % GOAL_ICONS.length],
+    }
     const message = makeMain && !isMain ? `${fields.name} agora é sua meta principal` : goal ? 'Meta atualizada' : 'Meta criada'
     const ok = goal
       ? await run('save', () => goalsApi.update({ ...goal, ...fields, featured: makeMain }), (g) => dispatch({ type: 'saveGoal', goal: g, featured: makeMain }), message)
-      : await run('save', () => goalsApi.create({ ...fields, featured: makeMain }, currentMonth()), (g) => dispatch({ type: 'saveGoal', goal: g, featured: makeMain }), message)
-    if (ok) close()
+      : await run(
+          'save',
+          async () => goalsApi.create({ ...fields, accountId: await resolve(place, yieldValue), featured: makeMain }, currentMonth()),
+          (g) => dispatch({ type: 'saveGoal', goal: g, featured: makeMain }),
+          message,
+        )
+    if (ok) back()
   }
 
   return (
-    <Sheet title={goal ? goal.name : 'Nova meta'} onClose={close}>
+    <Sheet title={goal ? `Editar ${goal.name}` : 'Nova meta'} onClose={back}>
       <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); save() }}>
         <Field label="Nome" htmlFor="gname" error={show(errors.name)} attempt={tries}>
           <input id="gname" className={inputClass} placeholder="Viagem, reserva, curso…" value={name} onChange={(e) => setName(e.target.value)} maxLength={30} />
@@ -54,16 +79,37 @@ export function GoalSheet({ close, id }: { close: () => void; id?: string }) {
         <Field label="Valor alvo" htmlFor="gtarget" error={show(errors.target)} attempt={tries}>
           <MoneyInput id="gtarget" value={target} onChange={setTarget} />
         </Field>
-        <Field label="Já guardado" htmlFor="gsaved">
-          <MoneyInput id="gsaved" value={saved} onChange={setSaved} />
-        </Field>
         <Field label="Data (opcional)" htmlFor="gdate" error={show(errors.deadline)} attempt={tries}>
           <input id="gdate" type="month" className={inputClass} value={deadline} min={currentMonth()} onChange={(e) => setDeadline(e.target.value)} />
         </Field>
-        {!goal && state.goals.length > 0 && (
+        {loose && (
+          <Field label="Já guardado" htmlFor="gsaved">
+            <MoneyInput id="gsaved" value={saved} onChange={setSaved} />
+          </Field>
+        )}
+        {!goal && (
+          <>
+            <PlaceFields
+              value={place}
+              onChange={setPlace}
+              error={show(errors.place)}
+              attempt={tries}
+              label="Em que conta fica o dinheiro desta meta?"
+            />
+            {placeReady && free > 0 && (
+              <Field label="Quanto dele já é desta meta?" htmlFor="gsaved" error={saved > free ? errors.saved : undefined} attempt={tries}>
+                <MoneyInput id="gsaved" value={saved} onChange={setSaved} />
+                <p className="font-sat text-[12px] leading-[1.45] text-esk-subtle">Livre aqui: {privateMoney(brl(free), hidden)}. Pode deixar zero e guardar depois.</p>
+              </Field>
+            )}
+            {placeReady && free <= 0 && saved > 0 && <p className="font-sat text-[13px] text-esk-lilac">{errors.saved}</p>}
+            {place.fresh && <YieldFields value={yieldValue} onChange={setYield} showError={tries > 0} />}
+          </>
+        )}
+        {!isMain && (!goal ? state.goals.length > 0 : true) && (
           <div className="flex items-center justify-between gap-4 rounded-[22px] bg-esk-elevated p-4">
             <span className="flex flex-col">
-              <span className="font-sat text-[15px] font-medium text-white">Criar como meta principal</span>
+              <span className="font-sat text-[15px] font-medium text-white">{goal ? 'Tornar meta principal' : 'Criar como meta principal'}</span>
               <span className="font-sat text-[12px] text-esk-subtle">A meta principal atual passa para as secundárias.</span>
             </span>
             <Switch label="Meta principal" checked={makeMain} onChange={setMakeMain} />
@@ -73,23 +119,17 @@ export function GoalSheet({ close, id }: { close: () => void; id?: string }) {
           {goal ? 'Salvar meta' : 'Criar meta'}
         </PrimaryButton>
         {goal && (
-          <>
-            <PrimaryButton tone="dark" onClick={() => openSheet({ type: 'save', goalId: goal.id })} disabled={!!pending}>
-              Guardar valor
-            </PrimaryButton>
-            <DepositHistory goalId={goal.id} />
-            <ConfirmDelete
-              open={confirmDelete}
-              onOpen={() => setConfirmDelete(true)}
-              onCancel={() => setConfirmDelete(false)}
-              label="Excluir meta"
-              question={isMain ? 'Excluir a meta principal e o histórico de depósitos? A próxima meta vira a principal.' : 'Excluir esta meta e o histórico de depósitos dela?'}
-              loading={pending === 'delete'}
-              onConfirm={async () => {
-                if (await run('delete', () => goalsApi.remove(goal.id), () => dispatch({ type: 'deleteGoal', id: goal.id }), 'Meta excluída', 'Não deu para excluir. Tente de novo.')) close()
-              }}
-            />
-          </>
+          <ConfirmDelete
+            open={confirmDelete}
+            onOpen={() => setConfirmDelete(true)}
+            onCancel={() => setConfirmDelete(false)}
+            label="Excluir meta"
+            question={`Excluir ${goal.name} e o histórico dela?${goal.accountId ? ` O dinheiro continua em ${accountLabel(state, goal.accountId)}, livre.` : ''}${isMain ? ' A próxima meta vira a principal.' : ''}`}
+            loading={pending === 'delete'}
+            onConfirm={async () => {
+              if (await run('delete', () => goalsApi.remove(goal.id), () => dispatch({ type: 'deleteGoal', id: goal.id }), 'Meta excluída', 'Não deu para excluir. Tente de novo.')) close()
+            }}
+          />
         )}
       </form>
     </Sheet>
@@ -104,48 +144,75 @@ export function SaveSheet({ close, goalId }: { close: () => void; goalId: string
   const { run, pending } = useMutation()
   const hidden = state.hideBalance
   const goal = useLast(state.goals.find((g) => g.id === goalId))
+  const account = goal ? goalAccount(state, goal) : undefined
   const [amount, setAmount] = useState(0)
-  const [makeMain, setMakeMain] = useState(false)
+  const [from, setFrom] = useState(() => {
+    if (!account) return ''
+    // Primeiro a conta de fora que tem dinheiro livre; senão a própria conta da meta (só reservar)
+    const others = accountOptions(state).filter((a) => a.id !== account.id)
+    return (others.find((a) => accountFree(state, a.id) > 0) ?? account).id
+  })
+  const [tries, setTries] = useState(0)
   if (!goal) return null
-  const isMain = (state.featuredGoalId || state.goals[0]?.id) === goal.id
+  const back = () => (state.goals.some((g) => g.id === goalId) ? openSheet({ type: 'goalDetail', id: goalId }) : close())
+  const money = (n: number) => privateMoney(brl(n), hidden)
+
+  if (!account) {
+    return (
+      <Sheet title={goal.name} onClose={back}>
+        <div className="flex flex-col gap-5">
+          <p className="font-sat text-[15px] leading-[1.45] text-white">
+            Para guardar, diga primeiro em que conta ou subconta está o dinheiro desta meta. O que você já tem nela continua igual.
+          </p>
+          <PrimaryButton onClick={() => openSheet({ type: 'linkGoal', goalId: goal.id })}>Dizer onde está</PrimaryButton>
+        </div>
+      </Sheet>
+    )
+  }
+
+  const same = from === account.id
+  const free = Math.max(0, accountFree(state, from))
+  const over = amount > free
   const after = goal.saved + amount
   const reaches = goal.saved < goal.target && after >= goal.target
-  const featuring = makeMain && !isMain
-  const nothing = amount <= 0 && !featuring
-  const message = () => {
-    const saved = amount > 0 ? (reaches ? `Meta ${goal.name} atingida! 🎉` : `${privateMoney(brlShort(amount), hidden)} guardados em ${goal.name}`) : ''
-    if (!featuring) return saved
-    return saved ? `${saved} · agora é sua meta principal` : `${goal.name} agora é sua meta principal`
+  const error = over ? `Não há esse valor livre. Livre em ${accountLabel(state, from)}: ${money(free)}.` : tries && amount <= 0 ? 'Informe o valor.' : undefined
+
+  async function save() {
+    setTries((n) => n + 1)
+    if (amount <= 0 || over || !goal || !account) return
+    const tx: Omit<Transaction, 'id'> | null = same
+      ? null
+      : {
+          kind: 'transfer',
+          name: `Guardar para ${goal.name}`.slice(0, 40),
+          category: null,
+          method: { type: 'pix' },
+          accountId: from,
+          transferAccountId: account.id,
+          date: todayISO(),
+          amount,
+          source: 'manual',
+        }
+    const ok = await run(
+      'save',
+      () => goalsApi.saveMoves(tx, [{ goalId: goal.id, kind: 'deposit', amount }], todayISO()),
+      (r) => dispatch({ type: 'goalMoves', ...r }),
+      reaches ? `Meta ${goal.name} atingida! 🎉` : `${privateMoney(brlShort(amount), hidden)} guardados em ${goal.name}`,
+    )
+    if (ok) back()
   }
+
   return (
-    <Sheet title={goal.name} onClose={close}>
+    <Sheet title={`Guardar em ${goal.name}`} onClose={back}>
       <form
         className="flex flex-col gap-5"
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault()
-          if (nothing) return
-          const ok = await run(
-            'save',
-            async () => {
-              const deposit = amount > 0 ? await goalsApi.deposit(goalId, amount, todayISO()) : null
-              // O depósito já foi gravado: se só "meta principal" falhar, não deixa tentar de novo (guardaria em dobro)
-              const featured = featuring ? await goalsApi.update({ ...goal, featured: true }).then(() => true, () => !deposit && Promise.reject()) : false
-              return { deposit, featured }
-            },
-            ({ deposit, featured }) => {
-              if (deposit) dispatch({ type: 'deposit', deposit })
-              if (featured) dispatch({ type: 'feature', goalId: goal.id })
-            },
-            ({ featured }) => (featuring && !featured ? `${message().split(' · ')[0]} · não deu para tornar meta principal agora` : message()),
-          )
-          if (ok) close()
+          save()
         }}
       >
-        {isMain && (
-          <p className="-mt-2 inline-flex items-center gap-2 self-start rounded-full bg-esk-lime/10 px-3 py-1 font-sat text-[12px] font-medium text-esk-lime">Meta principal</p>
-        )}
-        <Field label="Guardar agora (opcional)" htmlFor="save">
-          <MoneyInput id="save" value={amount} onChange={setAmount} large />
+        <Field label="Quanto?" htmlFor="save" error={error} attempt={tries}>
+          <MoneyInput id="save" value={amount} onChange={setAmount} large autoFocus />
         </Field>
         <div className="flex flex-wrap gap-2">
           {[100, 250, 500, 1000].map((v) => (
@@ -154,6 +221,18 @@ export function SaveSheet({ close, goalId }: { close: () => void; goalId: string
             </Chip>
           ))}
         </div>
+        <Field label="De qual conta?">
+          <div className="flex flex-wrap gap-2">
+            {accountOptions(state).map((a) => (
+              <Chip key={a.id} active={from === a.id} onClick={() => setFrom(a.id)}>
+                {a.id === account.id ? `Já está em ${accountLabel(state, a.id)}` : accountLabel(state, a.id)}
+              </Chip>
+            ))}
+          </div>
+          <p className="font-sat text-[12px] leading-[1.45] text-esk-subtle">
+            Livre: {money(free)}. {same ? 'Só separa para a meta, sem transferência.' : `Registra uma transferência para ${accountLabel(state, account.id)}. O total não muda.`}
+          </p>
+        </Field>
         <div className="rounded-[22px] bg-esk-elevated p-5">
           <div className="flex justify-between font-sat text-[14px]">
             <span className="text-esk-muted">{amount > 0 ? 'Depois de guardar' : 'Guardado até agora'}</span>
@@ -164,118 +243,105 @@ export function SaveSheet({ close, goalId }: { close: () => void; goalId: string
           <p className="pt-1 font-sat text-[22px] font-medium tracking-[-0.6px] text-white">
             {privateMoney(brlShort(after), hidden)} <span className="text-[14px] text-esk-muted">de {privateMoney(brlShort(goal.target), hidden)}</span>
           </p>
-          {reaches && <p className="animate-rise pt-2 font-sat text-[13px] font-medium text-esk-lime">Com esse valor você atinge a meta!</p>}
+          {reaches && !over && <p className="animate-rise pt-2 font-sat text-[13px] font-medium text-esk-lime">Com esse valor você atinge a meta!</p>}
         </div>
-        {!isMain && (
-          <div className="flex items-center justify-between gap-4 rounded-[22px] bg-esk-elevated p-4">
-            <span className="flex flex-col">
-              <span className="font-sat text-[15px] font-medium text-white">Tornar meta principal</span>
-              <span className="font-sat text-[12px] text-esk-subtle">A meta principal atual passa para as secundárias.</span>
-            </span>
-            <Switch label="Tornar meta principal" checked={makeMain} onChange={setMakeMain} />
-          </div>
-        )}
-        <PrimaryButton type="submit" disabled={nothing} loading={pending === 'save'}>
-          Salvar
+        <PrimaryButton type="submit" disabled={over} loading={pending === 'save'}>
+          Guardar
         </PrimaryButton>
-        <button type="button" onClick={() => openSheet({ type: 'goal', id: goal.id })} className="font-sat text-[14px] font-medium text-esk-lime-soft">
-          Editar meta
-        </button>
       </form>
     </Sheet>
   )
 }
 
-/* --------------------------------------------------------- Teto do mês */
+/* ------------------------------------------------- um item do histórico */
 
-function DepositHistory({ goalId }: { goalId: string }) {
-  const { state } = useStore()
-  const { openSheet } = useUI()
-  const [all, setAll] = useState(false)
-  const hidden = state.hideBalance
-  const goal = state.goals.find((g) => g.id === goalId)
-  const list = state.deposits.filter((d) => d.goalId === goalId)
-  const shown = all ? list : list.slice(0, 4)
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="font-sat text-[13px] font-medium text-esk-muted">Depósitos{list.length ? ` (${list.length})` : ''}</p>
-      {list.length === 0 ? (
-        <p className="rounded-[18px] bg-esk-elevated px-4 py-3 font-sat text-[13px] text-esk-subtle">Nenhum depósito ainda. Use Guardar valor para registrar o primeiro.</p>
-      ) : (
-        <div className="flex flex-col rounded-[22px] bg-esk-elevated px-4">
-          {shown.map((d, i) => (
-            <button
-              key={d.id}
-              type="button"
-              onClick={() => openSheet({ type: 'deposit', id: d.id })}
-              className={cx('flex items-center justify-between gap-3 py-3 text-left transition hover:opacity-80', i > 0 && 'border-t border-esk-border')}
-            >
-              <span className="font-sat text-[14px] text-esk-muted">{longDate(d.date)}</span>
-              <span className="flex items-center gap-1 font-sat text-[15px] font-medium text-white">
-                + {privateMoney(brl(d.amount), hidden)}
-                <ChevronRight size={15} className="text-esk-subtle" aria-hidden />
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-      {list.length > 4 && (
-        <button type="button" onClick={() => setAll((v) => !v)} className="self-start font-sat text-[14px] font-medium text-esk-lime-soft">
-          {all ? 'Mostrar menos' : `Ver todos (${list.length})`}
-        </button>
-      )}
-      {!!goal?.initialSaved && (
-        <p className="font-sat text-[12px] text-esk-subtle">Você já tinha {privateMoney(brl(goal.initialSaved), hidden)} ao criar a meta. Esse valor não entra na média.</p>
-      )}
-    </div>
-  )
-}
+const DEPOSIT_TEXT = {
+  deposit: { title: 'Guardado em', label: 'Valor guardado', remove: 'Excluir depósito' },
+  withdraw: { title: 'Retirada de', label: 'Valor retirado', remove: 'Excluir retirada' },
+  yield: { title: 'Rendimento de', label: 'Parte desta meta', remove: 'Excluir rendimento desta meta' },
+  adjust: { title: 'Acerto de', label: 'Valor do acerto', remove: 'Excluir acerto' },
+} as const
 
 export function DepositSheet({ close, id }: { close: () => void; id: string }) {
   const { state, dispatch } = useStore()
   const { openSheet } = useUI()
   const { run, pending } = useMutation()
   const hidden = state.hideBalance
-  const dep = useLast(state.deposits.find((d) => d.id === id))
+  const [dep] = useState(() => state.deposits.find((d) => d.id === id))
   const goal = dep ? state.goals.find((g) => g.id === dep.goalId) : undefined
-  const [amount, setAmount] = useState(dep?.amount ?? 0)
+  const [tx] = useState(() => state.transactions.find((t) => t.id === dep?.transactionId))
+  const [amount, setAmount] = useState(Math.abs(dep?.amount ?? 0))
   const [date, setDate] = useState(dep?.date ?? todayISO())
   const [tries, setTries] = useState(0)
   const [confirm, setConfirm] = useState(false)
+  // A transferência é só deste movimento e passa pela conta da meta: os dois andam juntos
+  const [owned] = useState(() => !!dep && isSoleTransfer(state.deposits, dep, tx) && !!goal && (tx?.accountId === goal.accountId || tx?.transferAccountId === goal.accountId))
   if (!dep) return null
-  const back = () => (goal ? openSheet({ type: 'goal', id: goal.id }) : close())
-  const amountError = tries && amount <= 0 ? 'Digite o valor guardado.' : undefined
+  const kind = moveKind(dep)
+  const text = DEPOSIT_TEXT[kind]
+  const sign = dep.amount < 0 ? -1 : 1
+  const editable = !tx || owned
+  const back = () => (goal ? openSheet({ type: 'goalDetail', id: goal.id }) : close())
+  const amountError = tries && amount <= 0 ? 'Digite o valor.' : undefined
   const dateError = tries && !date ? 'Escolha a data.' : tries && !isValidDate(date) ? 'Confira a data.' : tries && date > todayISO() ? 'A data não pode ser no futuro.' : undefined
+  const valueText = privateMoney(brl(Math.abs(dep.amount)), hidden)
 
   async function save() {
     setTries((n) => n + 1)
     if (amount <= 0 || !isValidDate(date) || date > todayISO() || !dep) return
-    const ok = await run('save', () => goalsApi.updateDeposit({ ...dep, amount, date }), (d) => dispatch({ type: 'updateDeposit', deposit: d }), 'Depósito atualizado')
+    const ok = await run('save', () => goalsApi.updateDeposit({ ...dep, amount: sign * amount, date }), (d) => dispatch({ type: 'updateDeposit', deposit: d }), 'Atualizado')
+    if (ok) back()
+  }
+
+  async function remove() {
+    if (!dep) return
+    const ok = owned
+      ? await run('delete', () => transactionsApi.remove(tx!.id), () => dispatch({ type: 'deleteTx', id: tx!.id }), 'Excluído, com a transferência', 'Não deu para excluir. Tente de novo.')
+      : await run('delete', () => goalsApi.removeDeposit(dep), () => dispatch({ type: 'deleteDeposit', id: dep.id }), 'Excluído', 'Não deu para excluir. Tente de novo.')
     if (ok) back()
   }
 
   return (
-    <Sheet title={`Depósito em ${goal?.name ?? 'meta'}`} onClose={back}>
+    <Sheet title={`${text.title} ${goal?.name ?? 'meta'}`} onClose={back}>
       <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); save() }}>
-        <Field label="Valor guardado" htmlFor="depamount" error={amountError} attempt={tries}>
-          <MoneyInput id="depamount" value={amount} onChange={setAmount} large autoFocus />
-        </Field>
-        <Field label="Data" htmlFor="depdate" error={dateError} attempt={tries}>
-          <input id="depdate" type="date" className={inputClass} value={date} min={MIN_DATE} max={todayISO()} onChange={(e) => setDate(e.target.value)} />
-        </Field>
-        <PrimaryButton type="submit" loading={pending === 'save'}>
-          Salvar depósito
-        </PrimaryButton>
+        {editable ? (
+          <>
+            <Field label={text.label} htmlFor="depamount" error={amountError} attempt={tries}>
+              <MoneyInput id="depamount" value={amount} onChange={setAmount} large autoFocus />
+            </Field>
+            <Field label="Data" htmlFor="depdate" error={dateError} attempt={tries}>
+              <input id="depdate" type="date" className={inputClass} value={date} min={MIN_DATE} max={todayISO()} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+            {owned && (
+              <p className="font-sat text-[13px] leading-[1.45] text-esk-muted">
+                A transferência entre {accountLabel(state, tx!.accountId)} e {accountLabel(state, tx!.transferAccountId)} muda junto.
+              </p>
+            )}
+            <PrimaryButton type="submit" loading={pending === 'save'}>
+              Salvar
+            </PrimaryButton>
+          </>
+        ) : (
+          <>
+            <p className="font-sat text-[28px] font-medium tracking-[-1px] text-white">{`${sign < 0 ? '−' : '+'} ${valueText}`}</p>
+            <p className="font-sat text-[14px] leading-[1.45] text-esk-muted">
+              Faz parte do lançamento “{tx!.name}”. Para mudar o valor, exclua esta parte e lance de novo.{' '}
+              <LinkButton onClick={() => openSheet({ type: 'tx', id: tx!.id })}>Ver lançamento</LinkButton>
+            </p>
+          </>
+        )}
         <ConfirmDelete
           open={confirm}
           onOpen={() => setConfirm(true)}
           onCancel={() => setConfirm(false)}
-          label="Excluir depósito"
-          question={`Excluir este depósito? ${privateMoney(brl(dep.amount), hidden)} sai de ${goal?.name ?? 'meta'} e a média é recalculada.`}
+          label={text.remove}
+          question={
+            owned
+              ? `Excluir? ${valueText} ${sign > 0 ? 'sai da meta e volta para' : 'volta para a meta, saindo de'} ${accountLabel(state, sign > 0 ? tx!.accountId : tx!.transferAccountId)}.`
+              : `Excluir? ${valueText} ${sign > 0 ? 'sai da meta' : 'volta para a meta'}${goal?.accountId ? `. O dinheiro continua em ${accountLabel(state, goal.accountId)}` : ''}.`
+          }
           loading={pending === 'delete'}
-          onConfirm={async () => {
-            if (await run('delete', () => goalsApi.removeDeposit(dep), () => dispatch({ type: 'deleteDeposit', id: dep.id }), 'Depósito excluído', 'Não deu para excluir. Tente de novo.')) back()
-          }}
+          onConfirm={remove}
         />
       </form>
     </Sheet>

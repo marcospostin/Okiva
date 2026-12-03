@@ -5,19 +5,24 @@ import { Asset, GoalIcon } from '../components/icons'
 import { ActionRow, CountUp, cx, EmptyState, FeatureCard, Kicker, PrimaryButton, ListPanel, ListRow, Page, ProgressBar, RoundButton, Ring, ScreenHeader, SectionHeader } from '../components/ui'
 import { brl, brlShort, deadlineLabel, pct, privateMoney } from '../lib/format'
 import { getInsight } from '../services/ai'
-import { capAlert, currentMonth, daysLeftInMonth, goalPace, monthSummary, useStore } from '../state/store'
+import { capAlert, currentMonth, daysLeftInMonth, monthSummary, useStore } from '../state/store'
 import { activeIncome, capsLeft, capsLimit, capsSum, planExcess, spendAlert } from '../lib/income'
 import { round2 } from '../lib/ledger'
 import { Notice } from '../sheets/host/income'
+import { forecastText, type MarketRates } from '../lib/goals'
+import { useRates } from '../services/rates'
+import { accountFree, goalForecast } from '../state/goals'
+import { OvercommitNotice } from '../sheets/host/goalPlace'
 import { useUI } from '../state/ui'
-import type { CategoryId, Goal } from '../types'
+import type { AppState, CategoryId, Goal } from '../types'
 
-function paceText(goal: Goal, hidden: boolean) {
-  const { average, monthsLeft } = goalPace(goal)
-  if (monthsLeft === 0) return 'Meta atingida. Parabéns!'
-  if (monthsLeft === null) return 'Faça seu primeiro depósito para calcularmos sua média mensal e a previsão da meta.'
-  const avg = privateMoney(brl(average), hidden)
-  return `Média de ${avg}/mês. Nesse ritmo, você atinge sua meta em ${monthsLeft} ${monthsLeft === 1 ? 'mês' : 'meses'}.`
+function paceText(state: AppState, goal: Goal, market: MarketRates) {
+  if (!goal.accountId) return 'Diga onde está este dinheiro para continuar guardando.'
+  const f = goalForecast(state, goal, market)
+  const text = forecastText(f)
+  if (f.fast === 0) return text!
+  if (!text) return f.average > 0 ? 'Nesse ritmo a meta ainda fica longe.' : 'Guarde a primeira vez para ver a previsão.'
+  return f.average > 0 ? `${text}, guardando ${privateMoney(brl(f.average), state.hideBalance)} por mês.` : `${text}, só com o rendimento.`
 }
 
 /** Preferência deste navegador (convite dispensado). Sem storage, o convite só volta a aparecer. */
@@ -56,6 +61,9 @@ export default function Goals() {
   const limit = capsLimit(state.budget)
   const distributable = capsLeft(state.budget)
   const inviteKey = `okiva:renda-convite:${state.user?.demo ? 'demo' : 'conta'}`
+  const market = useRates()
+  // Contas com menos dinheiro do que as metas reservaram
+  const short = state.accounts.filter((a) => state.goals.some((g) => g.accountId === a.id && g.saved > 0) && accountFree(state, a.id) < 0)
   const [inviteHidden, setInviteHidden] = useState(() => readFlag(inviteKey))
 
   return (
@@ -237,11 +245,18 @@ export default function Goals() {
 
           {/* Saving for */}
           <section aria-label="Guardando" className="flex flex-col pt-10 md:pt-6">
+            {short.length > 0 && (
+              <div className="flex flex-col gap-3 pb-4">
+                {short.map((a) => (
+                  <OvercommitNotice key={a.id} accountId={a.id} />
+                ))}
+              </div>
+            )}
             {featured ? (
               <div className="flex flex-col gap-[18px]">
                 <SectionHeader title="Meta principal" />
                 <div>
-                <button type="button" onClick={() => openSheet({ type: 'save', goalId: featured.id })} className="w-full text-left transition active:scale-[0.99]">
+                <button type="button" onClick={() => openSheet({ type: 'goalDetail', id: featured.id })} className="w-full text-left transition active:scale-[0.99]">
                   <FeatureCard>
                     <div className="flex items-center justify-between font-sat text-[15px] font-medium">
                       <span>{featured.name}</span>
@@ -256,7 +271,7 @@ export default function Goals() {
                       </div>
                       <Ring value={pct(featured.saved, featured.target)} />
                     </div>
-                    <p className="border-t border-esk-ink/15 pt-3 font-sat text-[13px] leading-[1.4] font-medium">{paceText(featured, hidden)}</p>
+                    <p className="border-t border-esk-ink/15 pt-3 font-sat text-[13px] leading-[1.4] font-medium">{paceText(state, featured, market)}</p>
                   </FeatureCard>
                 </button>
                 <div className="pt-3">
@@ -289,12 +304,12 @@ export default function Goals() {
                     <ListRow
                       key={g.id}
                       index={i}
-                      onClick={() => openSheet({ type: 'save', goalId: g.id })}
+                      onClick={() => openSheet({ type: 'goalDetail', id: g.id })}
                       icon={<GoalIcon icon={g.icon} />}
                       title={g.name}
                       subtitle={`${privateMoney(brlShort(g.saved), hidden)} de ${privateMoney(brlShort(g.target), hidden)}`}
                       value={`${pct(g.saved, g.target)}%`}
-                      note={paceText(g, hidden)}
+                      note={paceText(state, g, market)}
                     />
                   ))}
                 </ListPanel>

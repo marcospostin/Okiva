@@ -22,6 +22,9 @@ export type Database = {
     Tables: {
       accounts: {
         Row: {
+          yield_kept: number | null
+          yield_kind: string | null
+          yield_value: number | null
           nickname: string | null
           parent_id: string | null
           reconciled_balance: number | null
@@ -36,6 +39,9 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          yield_kept?: number | null
+          yield_kind?: string | null
+          yield_value?: number | null
           nickname?: string | null
           parent_id?: string | null
           reconciled_balance?: number | null
@@ -50,6 +56,9 @@ export type Database = {
           user_id?: string
         }
         Update: {
+          yield_kept?: number | null
+          yield_kind?: string | null
+          yield_value?: number | null
           nickname?: string | null
           parent_id?: string | null
           reconciled_balance?: number | null
@@ -254,6 +263,8 @@ export type Database = {
       }
       goal_deposits: {
         Row: {
+          kind: string
+          transaction_id: string | null
           amount: number
           created_at: string
           date: string
@@ -263,6 +274,8 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          kind?: string
+          transaction_id?: string | null
           amount: number
           created_at?: string
           date?: string
@@ -272,6 +285,8 @@ export type Database = {
           user_id?: string
         }
         Update: {
+          kind?: string
+          transaction_id?: string | null
           amount?: number
           created_at?: string
           date?: string
@@ -299,6 +314,7 @@ export type Database = {
       }
       goals: {
         Row: {
+          account_id: string | null
           created_at: string
           deadline: string | null
           deposited: number
@@ -313,6 +329,7 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          account_id?: string | null
           created_at?: string
           deadline?: string | null
           deposited?: number
@@ -327,6 +344,7 @@ export type Database = {
           user_id?: string
         }
         Update: {
+          account_id?: string | null
           created_at?: string
           deadline?: string | null
           deposited?: number
@@ -699,6 +717,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      account_balance: { Args: { p_account: string }; Returns: number }
+      account_free: { Args: { p_account: string }; Returns: number }
+      link_goal: { Args: { p_account: string; p_amount: number; p_goal: string }; Returns: Json }
+      save_goal_moves: { Args: { p_date: string; p_moves: Json; p_tx: Json }; Returns: Json }
       balance_of: { Args: { p_user: string }; Returns: number }
       card_effect: {
         Args: {

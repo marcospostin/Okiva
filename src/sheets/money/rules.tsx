@@ -114,9 +114,12 @@ export function RecurrenceSheet({ close, id }: { close: () => void; id: string }
                 <Chip active={method === 'pix'} onClick={() => setMethod('pix')}>
                   Pix
                 </Chip>
-                <Chip active={method === 'cash'} onClick={() => setMethod('cash')}>
-                  Dinheiro
-                </Chip>
+                {/* Só em recorrências antigas em dinheiro */}
+                {methodKey(rec.method) === 'cash' && (
+                  <Chip active={method === 'cash'} onClick={() => setMethod('cash')}>
+                    Dinheiro
+                  </Chip>
+                )}
               </div>
             </Field>
             {!onCard && state.accounts.length > 1 && (

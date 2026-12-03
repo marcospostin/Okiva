@@ -87,10 +87,18 @@ export interface InvoiceImport {
 }
 
 /** Money put into a goal. Goal.saved and Goal.deposited are kept in sync with these. */
+/** deposit = guardou · withdraw = retirou (negativo) · yield = rendimento · adjust = acerto (com sinal). Só deposit conta no ritmo. */
+export type GoalMoveKind = 'deposit' | 'withdraw' | 'yield' | 'adjust'
+
 export interface GoalDeposit {
   id: string
   goalId: string
+  /** Ausente = 'deposit' (dados antigos) */
+  kind?: GoalMoveKind
+  /** Com sinal: quanto o guardado da meta mudou */
   amount: number
+  /** Lançamento que moveu o dinheiro (apagou um, sai o outro) */
+  transactionId?: string
   /** yyyy-mm-dd */
   date: string
 }
@@ -123,7 +131,10 @@ export interface Goal {
   id: string
   name: string
   target: number
+  /** A parte desta meta no dinheiro da conta */
   saved: number
+  /** Conta ou subconta onde o dinheiro está. Ausente = meta antiga, a pessoa ainda vai dizer onde está. */
+  accountId?: string
   /** yyyy-mm, optional */
   deadline?: string
   icon: 'plane' | 'shield' | 'book' | 'car' | 'target' | 'home'
@@ -185,7 +196,15 @@ export interface Account {
   /** Última conferência com o banco (yyyy-mm-dd) e o saldo informado nela */
   reconciledOn?: string
   reconciledBalance?: number
+  /** Quanto rende (só para a previsão das metas: nunca muda o saldo). Ausente = não respondeu. */
+  yieldKind?: YieldKind
+  /** % do CDI (cdi, lci), % ao ano (anual) ou % ao mês (real) */
+  yieldValue?: number
+  /** Taxa real (% ao mês) que a pessoa viu e preferiu não usar */
+  yieldKept?: number
 }
+
+export type YieldKind = 'none' | 'poupanca' | 'cdi' | 'lci' | 'anual' | 'real'
 
 /** Regra "todo mês, no dia X". O lançamento só é criado quando a data chega. */
 export interface Recurrence {

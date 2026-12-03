@@ -10,7 +10,10 @@ import { movementAmount } from '../../lib/movements'
 import { brl, brlShort, isValidDate, longDate, MIN_DATE, monthKey, privateExpense, privateIncome, privateMoney } from '../../lib/format'
 import { futureCardInstallments, INCOME_SOURCES, incomeLabel, installmentGroup, isIncomeSource, kindOf, splitInstallments } from '../../lib/ledger'
 import { accountLabel, accountName, cardLabel, cardShort, capWarning, monthSpent, methodLabel, ruleFor, todayISO, useStore } from '../../state/store'
-import { installmentsApi, recurrencesApi, transactionsApi } from '../../services/finance'
+import { goalsApi, installmentsApi, recurrencesApi, transactionsApi } from '../../services/finance'
+import { movesOf } from '../../lib/goals'
+import { accountFree, accountGoals, accountReserved } from '../../state/goals'
+import { MOVE_LABEL, moveAmount } from '../host/goalDetail'
 import { spendAlert } from '../../lib/income'
 import { Notice } from '../host/income'
 import { useMutation } from '../../state/useMutation'
@@ -75,6 +78,14 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
       ? `Você gasta ${privateMoney(brlShort(overspend.over), hidden)} a mais do que ganha em ${monthOf(date)}`
       : `Você passa ${privateMoney(brlShort(overspend.over), hidden)} do teto do mês de ${monthOf(date)}`
     : undefined
+  // Gasto de conta com metas: usa primeiro o livre. Se faltar, avisa e pergunta de qual meta saiu (nunca muda sozinho)
+  const [fromGoal, setFromGoal] = useState('')
+  const goalsHere = !isIncome && !onCard && !recurring && !existing ? accountGoals(state, accountId).filter((g) => g.saved > 0) : []
+  const freeHere = goalsHere.length ? Math.max(0, accountFree(state, accountId)) : 0
+  const shortHere = goalsHere.length ? Math.round(Math.min(amount - freeHere, accountReserved(state, accountId)) * 100) / 100 : 0
+  const paidBy = shortHere > 0 ? goalsHere.find((g) => g.id === fromGoal) : undefined
+  const taken = paidBy ? Math.min(shortHere, paidBy.saved) : 0
+  const linkedMoves = existing ? movesOf(state.deposits, existing.id) : []
   const catLabel = category !== null ? categoryMeta(state, category).label : 'Gasto'
   const categoryError =
     tries && !isIncome
@@ -157,6 +168,13 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
       )
     } else if (existing) {
       ok = await run('save', () => transactionsApi.update({ ...tx, id: existing.id, recurrenceId: existing.recurrenceId }), (saved) => dispatch({ type: 'updateTx', tx: saved }), warnText ?? (isIncome ? 'Receita atualizada' : 'Gasto atualizado'))
+    } else if (paidBy && taken > 0) {
+      ok = await run(
+        'save',
+        () => goalsApi.saveMoves(tx, [{ goalId: paidBy.id, kind: 'withdraw', amount: -taken }], date),
+        (r) => dispatch({ type: 'goalMoves', ...r }),
+        warnText ?? `${done} · ${privateMoney(brl(taken), hidden)} saíram de ${paidBy.name}`,
+      )
     } else {
       ok = await run('save', () => transactionsApi.create(tx), (saved) => dispatch({ type: 'addTx', tx: saved }), warnText ?? done)
     }
@@ -185,7 +203,7 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
           <input
             id="name"
             className={inputClass}
-            placeholder={isIncome ? 'Salário, freela, venda…' : 'Mercado, Uber, Netflix…'}
+            placeholder={isIncome ? 'Salário, renda extra, venda…' : 'Mercado, Uber, Netflix…'}
             value={name}
             onChange={(e) => {
               setName(e.target.value)
@@ -249,9 +267,12 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
                 <Chip active={method === 'pix'} onClick={() => setMethod('pix')}>
                   Pix
                 </Chip>
-                <Chip active={method === 'cash'} onClick={() => setMethod('cash')}>
-                  Dinheiro
-                </Chip>
+                {/* Dinheiro vivo não é mais oferecido (o saque já é o gasto); lançamentos antigos continuam */}
+                {existing && methodKey(existing.method) === 'cash' && (
+                  <Chip active={method === 'cash'} onClick={() => setMethod('cash')}>
+                    Dinheiro
+                  </Chip>
+                )}
               </div>
             </Field>
             {showAccount && (
@@ -324,6 +345,27 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
           />
         )}
 
+        {shortHere > 0 && (
+          <Notice className="animate-rise">
+            <p>
+              Este gasto usa {privateMoney(brl(shortHere), hidden)} do dinheiro das metas (livre: {privateMoney(brl(freeHere), hidden)}). De qual meta saiu?
+            </p>
+            <div className="flex flex-wrap gap-2 pt-3">
+              {goalsHere.map((g) => (
+                <Chip key={g.id} active={paidBy?.id === g.id} onClick={() => setFromGoal(g.id)}>
+                  {g.name}
+                </Chip>
+              ))}
+              <Chip active={!paidBy} onClick={() => setFromGoal('')}>
+                Decidir depois
+              </Chip>
+            </div>
+            {paidBy && taken < shortHere && <p className="pt-2">Sai {privateMoney(brl(taken), hidden)} de {paidBy.name}. O resto fica para ajustar depois.</p>}
+          </Notice>
+        )}
+
+        {linkedMoves.length > 0 && <Notice>Este lançamento mexeu em uma meta. Se mudar o valor ou a conta, confira depois a parte da meta no histórico dela.</Notice>}
+
         {warning && (
           <p role="status" className="flex animate-rise items-start gap-2 rounded-[18px] bg-esk-lilac/10 px-4 py-3 font-sat text-[13px] leading-[1.4] text-esk-lilac">
             <BellRing size={16} className="mt-px shrink-0" aria-hidden />
@@ -388,6 +430,10 @@ export function TransactionSheet({ close, id }: { close: () => void; id: string 
     if (t.date !== group[0]?.date) rows.push(['Esta parcela', longDate(t.date)])
   } else {
     rows.push(['Data', longDate(t.date)])
+  }
+  for (const d of movesOf(state.deposits, t.id)) {
+    const g = state.goals.find((x) => x.id === d.goalId)
+    if (g) rows.push([`Meta ${g.name}`, `${MOVE_LABEL[d.kind ?? 'deposit']} ${moveAmount(d, hidden)}`])
   }
   if (rec) rows.push(['Repete', `Todo dia ${rec.day}`])
   if (k === 'transfer') rows.push(['Conta no mês?', 'Não: o dinheiro só mudou de lugar'])
@@ -499,7 +545,10 @@ export function TransactionSheet({ close, id }: { close: () => void; id: string 
       )}
       {confirming ? (
         <div className="mt-6 flex animate-rise flex-col gap-3">
-          <p className="font-sat text-[15px] text-white">{question}</p>
+          <p className="font-sat text-[15px] text-white">
+            {question}
+            {movesOf(state.deposits, t.id).length > 0 && ' A parte da meta também é desfeita.'}
+          </p>
           <div className="grid grid-cols-2 gap-3">
             <PrimaryButton tone="dark" onClick={() => setConfirming(false)} disabled={!!pending}>
               Cancelar

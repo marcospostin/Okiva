@@ -17,7 +17,7 @@ export type SheetState =
   /** Mover dinheiro entre contas/subcontas (id = editar) */
   | { type: 'transfer'; id?: string; from?: string; to?: string }
   /** Conferir saldo (conta) ou fatura (cartão) com o banco */
-  | { type: 'reconcile'; accountId?: string; cardId?: string }
+  | { type: 'reconcile'; accountId?: string; cardId?: string; back?: SheetState }
   /** Editar, encerrar ou apagar uma recorrência */
   | { type: 'recurrence'; id: string }
   /** Classificar gastos sem categoria (id = começar por este) */
@@ -28,6 +28,15 @@ export type SheetState =
   | { type: 'tx'; id: string }
   | { type: 'card'; id?: string }
   | { type: 'save'; goalId: string }
+  /** Detalhe da meta (previsão, guardar, retirar, histórico) */
+  | { type: 'goalDetail'; id: string }
+  | { type: 'withdraw'; goalId: string }
+  /** Onde está o dinheiro da meta (ou trocar de lugar) */
+  | { type: 'linkGoal'; goalId: string }
+  /** Quanto da conta é de cada meta */
+  | { type: 'goalParts'; accountId: string; back?: SheetState }
+  /** Quanto a conta rende (só para a previsão) */
+  | { type: 'yield'; accountId: string; back?: SheetState }
   | { type: 'goal'; id?: string }
   | { type: 'budget'; category?: CategoryId }
   | { type: 'cap' }
