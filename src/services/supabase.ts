@@ -71,6 +71,18 @@ const TIMEOUT_MS = 20_000
 /** Envio de foto (Storage) pode demorar mais numa conexão lenta. */
 const UPLOAD_TIMEOUT_MS = 60_000
 
+/** Fuso do aparelho (ex.: America/Sao_Paulo). Sem isso o banco usa UTC e, no Brasil, "hoje" vira amanhã às 21h. */
+const deviceTimeZone = () => safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone, undefined)
+
+/** Pede ao banco para calcular "hoje" no fuso do aparelho (só nas chamadas de dados). */
+export function withTimeZone(url: string, headers: HeadersInit | undefined, zone = deviceTimeZone()) {
+  if (!zone || !url.includes('/rest/v1/')) return headers
+  const h = new Headers(headers)
+  const prefer = h.get('Prefer')
+  h.set('Prefer', prefer ? `${prefer}, timezone=${zone}` : `timezone=${zone}`)
+  return h
+}
+
 const fetchWithTimeout: typeof fetch = (input, init) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   const ms = url.includes('/storage/v1/') ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS
@@ -81,7 +93,7 @@ const fetchWithTimeout: typeof fetch = (input, init) => {
     if (init.signal.aborted) ctrl.abort(init.signal.reason)
     else init.signal.addEventListener('abort', () => ctrl.abort(init.signal!.reason), { once: true })
   }
-  return fetch(input, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(timer))
+  return fetch(input, { ...init, headers: withTimeZone(url, init?.headers), signal: ctrl.signal }).finally(() => clearTimeout(timer))
 }
 
 let client: SupabaseClient<Database> | null = null
