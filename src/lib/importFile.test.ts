@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Transaction } from '../types'
-import { dateOrder, decodeText, parseAmount, parseCsv, parseDate, parseOfx, readCsvTable, sampleOfx, toFileItems } from './importFile'
+import { cleanName, dateOrder, decodeText, parseAmount, parseCsv, parseDate, parseOfx, readCsvTable, sampleOfx, toFileItems } from './importFile'
 import { categoryGuesser, matchItems } from './importMatch'
 
 const T = '2026-12-03'
@@ -31,6 +31,22 @@ describe('números e datas', () => {
   it('lê acentos em UTF-8 e Windows-1252', () => {
     expect(decodeText(new TextEncoder().encode('Cartão'))).toBe('Cartão')
     expect(decodeText(new Uint8Array([67, 97, 114, 116, 227, 111]))).toBe('Cartão')
+  })
+})
+
+describe('nomes', () => {
+  it('tira documento, banco e conta da outra pessoa', () => {
+    const n = (s: string) => cleanName(s).name
+    expect(n('Transferência enviada pelo Pix - Fulana da Silva - •••.123.456-•• - MERCADO PAGO IP LTDA. (0323) Agência: 1 Conta: 123-4')).toBe('Fulana da Silva')
+    expect(n('Transferência Recebida - 12.345.678 FULANO - 12.345.678/0001-90 - MAX IP (0001) Agência: 1 Conta: 9-9')).toBe('FULANO')
+    expect(n('Compra no débito - PADARIA - CENTRO')).toBe('PADARIA - CENTRO')
+    expect(n('Pagamento de fatura')).toBe('Pagamento de fatura')
+    expect(n('Transferência enviada pelo Pix - 123.456.789-09')).not.toContain('123')
+    expect(n('')).toBe('Sem descrição')
+  })
+  it('o banco da outra pessoa não vira loja variada nem assinatura', () => {
+    const f = parseOfx(ofx('BANKMSGSRSV1', row('20261201', '-10', 'x1', 'Transferência enviada pelo Pix - Loja Boa - 12.345.678/0001-90 - MAX IP (1) Agência: 1')), T)
+    expect(toFileItems(f, 'account', T).items[0]).toMatchObject({ name: 'Loja Boa', subscription: false, kind: 'expense' })
   })
 })
 

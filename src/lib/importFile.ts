@@ -322,7 +322,23 @@ const REFUND = /estorno|cancel|devolu|reembolso|cashback|desconto|ajuste a cr[e�
 const OWN = /aplica[cç][aã]o|\bresgate|caixinha|cofrinho|porquinho|mesma titularidade|entre contas|guardad[oa]|dinheiro reservado|\brdb\b|\bcdb\b/i
 const YIELD = /rendimento|rend\b|juros (sobre|de) (saldo|capital)|remunera[cç][aã]o/i
 const SALARY = /sal[aá]rio|folha|proventos|pagto? sal|13o? sal/i
-const SUBSCRIPTION = /netflix|spotify|youtube ?premium|disney|hbo|\bmax\b|prime ?video|amazon ?prime|deezer|icloud|google ?one|globoplay|apple\.com\/bill|openai|chatgpt/i
+const SUBSCRIPTION = /netflix|spotify|youtube ?premium|disney|hbo|^max$|prime ?video|amazon ?prime|deezer|icloud|google ?one|globoplay|apple\.com\/bill|openai|chatgpt/i
+
+/** CPF ou CNPJ, inteiro ou mascarado pelo banco ("•••.123.456-••"). */
+const DOC = /(?:[\d•*xX]{3}\.[\d•*xX]{3}\.[\d•*xX]{3}-[\d•*xX]{2}|[\d•*xX]{2}\.[\d•*xX]{3}\.[\d•*xX]{3}\/[\d•*xX]{4}-[\d•*xX]{2})/
+const PREFIX = /^(?:compra no d[eé]bito(?: via [^-]*)?|transfer[eê]ncia (?:enviada|recebida)(?: (?:pelo|via|por) pix)?|pix (?:enviado|recebido))\s+-\s+/i
+
+/**
+ * Pix e transferência trazem documento, banco e conta da outra pessoa: nada disso é guardado.
+ * `about` ainda tem o tipo ("Transferência…"), que ajuda a reconhecer; `name` é só quem ou onde.
+ */
+export function cleanName(raw: string): { name: string; about: string } {
+  const doc = raw.match(DOC)
+  const about = clean((doc ? raw.slice(0, doc.index) : raw).replace(/[\s(–-]+$/, ''))
+  // Pessoa jurídica individual: o banco põe o começo do CNPJ antes do nome
+  const name = clean(about.replace(PREFIX, '').replace(/^\d{2}\.\d{3}\.\d{3}\s+(?=\S)/, ''))
+  return { name: name || 'Sem descrição', about }
+}
 
 /** Parcela cuja data no arquivo é a da compra: usa o mês em que a parcela caiu. */
 function installmentDate(date: string, number: number, newest: string): string {
@@ -353,8 +369,9 @@ export function toFileItems(file: ParsedFile, target: ImportTarget, today: strin
     seen.set(idKey, n)
     const externalId = `${idKey}:${n}`
     const amount = Math.abs(l.amount)
-    const full = `${l.hint ?? ''} ${l.name}`
-    const name = l.name.slice(0, MAX_NAME)
+    const cleaned = cleanName(l.name)
+    const full = `${l.hint ?? ''} ${cleaned.about}`
+    const name = cleaned.name.slice(0, MAX_NAME)
     const date = l.date > today ? today : l.date
 
     if (target === 'card') {
