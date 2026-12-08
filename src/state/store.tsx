@@ -8,6 +8,7 @@ import { monthKey, toISO, shiftMonth, byDateDesc, daysLeftIn, parseISO } from '.
 import { cardLabel } from '../lib/labels'
 import { applyMoves, isSoleTransfer } from '../lib/goals'
 import { accountEffect, adjustInvoice, balanceEffect, cardCycle, ensureAccounts, isExpense, kindOf, processDueLocal, round2 } from '../lib/ledger'
+import { ruleKey } from '../lib/importMatch'
 import type { Account, AppState, Budget, CapAlert, Card, CategoryId, CategoryRule, CustomCategory, Goal, GoalDeposit, InvoiceImport, NotificationPrefs, Recurrence, Stage, Transaction, User } from '../types'
 
 /** Each account keeps its own data: okiva:data:<email> */
@@ -624,7 +625,8 @@ export function uncategorized(state: AppState) {
 export function ruleFor(state: AppState, name: string): CategoryId | undefined {
   const key = normalizeLabel(name)
   if (!key) return undefined
-  const rule = state.categoryRules.find((r) => r.pattern === key)
+  const short = ruleKey(name)
+  const rule = state.categoryRules.find((r) => r.pattern === short) ?? state.categoryRules.find((r) => r.pattern === key)
   return rule && state.customCategories.some((c) => c.id === rule.category) ? rule.category : undefined
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Transaction } from '../types'
 import { cleanName, dateOrder, decodeText, parseAmount, parseCsv, parseDate, parseOfx, readCsvTable, sampleOfx, toFileItems } from './importFile'
-import { categoryGuesser, isOwnName, matchItems } from './importMatch'
+import { categoryGuesser, isOwnName, matchItems, ruleKey } from './importMatch'
 import { accountEffect, balanceEffect } from './ledger'
 
 const T = '2026-12-03'
@@ -216,6 +216,25 @@ describe('categorias', () => {
     expect(guess([spent('Loja Z', 'outros')])('LOJA Z')).toMatchObject({ category: 'outros', certainty: 'suggestion' })
     expect(guess([spent('Loja Z', 'outros'), spent('Loja Z', 'alimentacao')])('LOJA Z').certainty).toBe('mixed')
     expect(guess()('XYZ 123').certainty).toBe('none')
+  })
+  it('chave da regra ignora códigos e números longos, mas guarda números curtos', () => {
+    expect(ruleKey('UBER *TRIP 1234')).toBe('uber *trip')
+    expect(ruleKey('UBER *TRIP 5678')).toBe('uber *trip')
+    expect(ruleKey('Padaria São José #0012')).toBe('padaria sao jose')
+    expect(ruleKey('GELADEIRA PARC 04/10')).toBe('geladeira parc')
+    expect(ruleKey('99 APP')).toBe('99 app')
+    expect(ruleKey('Loja - 123456')).toBe('loja')
+    // Sobra pouco nome: vale o nome inteiro
+    expect(ruleKey('XP 12345')).toBe('xp 12345')
+  })
+  it('regra sem números vale para o mesmo nome com outro código; regra antiga com número continua valendo', () => {
+    const g = guess([], [{ id: '1', pattern: ruleKey('UBER *TRIP 1234'), category: 'transporte' }, { id: '2', pattern: 'cafe 2024', category: 'alimentacao' }])
+    expect(g('UBER *TRIP 9876')).toMatchObject({ category: 'transporte', certainty: 'sure' })
+    expect(g('Cafe 2024')).toMatchObject({ category: 'alimentacao', certainty: 'sure' })
+    // Histórico com a categoria antiga não apaga a regra; loja variada continua sem
+    const h = guess([spent('UBER TRIP', 'transporte'), spent('UBER TRIP', 'outros')], [{ id: '1', pattern: 'uber trip', category: 'outros' }, { id: '2', pattern: 'amazon br', category: 'outros' }])
+    expect(h('UBER TRIP 4321')).toMatchObject({ category: 'outros', certainty: 'sure' })
+    expect(h('AMAZON BR').certainty).toBe('mixed')
   })
 })
 

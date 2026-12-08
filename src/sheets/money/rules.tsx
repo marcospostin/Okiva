@@ -8,6 +8,7 @@ import { REPORTS_EVENT } from '../../lib/reports'
 import { CategoryRowIcon } from '../../components/icons'
 import { Chip, cx, Field, inputClass, MoneyInput, PrimaryButton, SearchField, SearchSummary, Sheet, Switch } from '../../components/ui'
 import { searchTransactions } from '../../lib/search'
+import { ruleKey } from '../../lib/importMatch'
 import { brlShort, longDate, privateExpense, privateIncome, privateMoney, byDateDesc } from '../../lib/format'
 import { INCOME_SOURCES, incomeLabel, installmentGroup, kindOf, nextDate } from '../../lib/ledger'
 import { capAlert, cardShort, methodLabel, todayISO, uncategorized, useStore } from '../../state/store'
@@ -267,7 +268,8 @@ export function CategorizeSheet({ close, id }: { close: () => void; id?: string 
   const key = normalizeLabel(current.name)
   const sameName = queue.filter((t) => t.id !== current.id && normalizeLabel(t.name) === key)
   const groupIds = (t: Transaction) => (t.installment ? installmentGroup(state, t.installment.group).map((x) => x.id) : [t.id])
-  const existingRule = state.categoryRules.find((r) => r.pattern === key)
+  const pattern = ruleKey(current.name)
+  const existingRule = state.categoryRules.find((r) => r.pattern === pattern) ?? state.categoryRules.find((r) => r.pattern === key)
 
   async function choose(category: CategoryId) {
     const ids = [...groupIds(current!), ...(remember ? sameName.flatMap(groupIds) : [])]
@@ -276,7 +278,7 @@ export function CategorizeSheet({ close, id }: { close: () => void; id?: string 
       'save',
       async () => {
         await categoriesApi.recategorize(ids, category)
-        return remember ? await rulesApi.save(current!.name, category, existingRule?.id) : null
+        return remember ? await rulesApi.save(pattern, category, existingRule?.id) : null
       },
       (rule) => {
         dispatch({ type: 'recategorize', ids, category })

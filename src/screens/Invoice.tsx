@@ -7,11 +7,11 @@ import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListR
 import { today } from '../data/mock'
 import { brl, brlShort, longDate, privateMoney, relativeDay, toISO, uid } from '../lib/format'
 import { decodeText, ImportFileError, parseCsv, parseOfx, readCsvTable, rememberedMapping, rememberMapping, sampleOfx, toFileItems, type CsvMapping, type CsvTable, type FileItem, type FileReading, type ParsedFile } from '../lib/importFile'
-import { categoryGuesser, isOwnName, matchItems, type CategoryGuess, type Match } from '../lib/importMatch'
+import { categoryGuesser, isOwnName, matchItems, mixedBrand, ruleKey, type CategoryGuess, type Match } from '../lib/importMatch'
 import { accountEffect, INCOME_SOURCES, isIncomeSource, kindOf, round2 } from '../lib/ledger'
 import { invoiceFileKind, readInvoice, withInstallments, type InvoiceFileKind, type InvoiceItem, type InvoiceResult } from '../services/ai'
 import { DemoNotice } from '../components/DemoNotice'
-import { invoicesApi, type TransactionInput } from '../services/finance'
+import { invoicesApi, rulesApi, type TransactionInput } from '../services/finance'
 import { errorMessage, USE_AI_MOCK, USE_MOCK } from '../services/http'
 import { accountLabel, cardLabel, cardShort, todayISO, useStore } from '../state/store'
 import { useMutation } from '../state/useMutation'
@@ -58,6 +58,8 @@ export default function Invoice() {
   const [counted, setCounted] = useState<boolean | null>(null)
   /** Category corrections made by the person before confirming (null = deixar sem categoria) */
   const [cats, setCats] = useState<Record<number, CategoryId | null>>({})
+  /** "Sempre classificar assim": itens cuja categoria escolhida vira regra para esse nome */
+  const [always, setAlways] = useState<Set<number>>(new Set())
   /** Destino escolhido antes de enviar: "card:<id>" (fatura) ou "account:<id>" (extrato) */
   const [dest, setDest] = useState(() => (state.cards[0] ? `card:${state.cards[0].id}` : state.accounts[0] ? `account:${state.accounts[0].id}` : ''))
   const destType = dest.startsWith('account:') ? 'account' : 'card'
@@ -149,6 +151,7 @@ export default function Invoice() {
       card ? (card.openingInvoice > 0 || base > (card.startedOn ?? '') ? true : null) : account && (account.startingBalance !== 0 || base > (account.startedOn ?? '')) ? true : null,
     )
     setCats({})
+    setAlways(new Set())
     setPayCards({})
     setLinks({})
     setPicks({})
@@ -189,11 +192,12 @@ export default function Invoice() {
     // e as próximas, uma por mês. Sem cartão, entra como lançamento comum.
     const parceladas = card ? items.filter((it) => it.installment) : []
     const comuns = items.filter((it) => !parceladas.includes(it))
+    let rules = 0
     const ok = await run(
       'confirm',
       // Uma operação só no banco: lançamentos, parcelas em andamento e a fatura entram juntos
-      () =>
-        invoicesApi.import(
+      async () => {
+        const r = await invoicesApi.import(
           {
             cardId: card?.id ?? null,
             total: result.total,
@@ -225,12 +229,15 @@ export default function Invoice() {
           card,
           todayISO(),
           state.cards,
-        ),
+        )
+        rules = await saveRules()
+        return r
+      },
       (r) => dispatch({ type: 'importInvoice', txs: r.transactions, card: r.card, invoice: r.invoice, cards: r.cards, linked: r.linked }),
       () => {
         const n = comuns.length + parceladas.length
         const extra = parceladas.reduce((s, it) => s + (it.installment!.total - it.installment!.number), 0)
-        return `${n ? `${n} ${n === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}` : ''}${linkedLabel(!n)}${extra ? ` · ${extra} parcelas futuras` : ''}${toSort ? ` · ${toSort} para classificar` : ''}`
+        return `${n ? `${n} ${n === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}` : ''}${linkedLabel(!n)}${extra ? ` · ${extra} parcelas futuras` : ''}${toSort ? ` · ${toSort} para classificar` : ''}${rulesLabel(rules)}`
       },
       'Não deu para salvar os lançamentos. Tente de novo.',
     )
@@ -259,11 +266,16 @@ export default function Invoice() {
     const items = built.map((t, n) => ({ ...t, bankName: chosen[n].it.bankName, ...(counted === true && isBefore(chosen[n].it) ? { alreadyInBalance: true } : {}) }))
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
     const outflow = Math.round(items.filter((t) => t.kind !== 'income' && !(t.kind === 'transfer' && t.transferAccountId === accountId)).reduce((s, t) => s + t.amount, 0) * 100) / 100
+    let rules = 0
     const ok = await run(
       'confirm',
-      () => invoicesApi.import({ cardId: null, accountId, total: outflow, fileName: result.fileName, items, links: linkList() }, null, todayISO(), state.cards),
+      async () => {
+        const r = await invoicesApi.import({ cardId: null, accountId, total: outflow, fileName: result.fileName, items, links: linkList() }, null, todayISO(), state.cards)
+        rules = await saveRules()
+        return r
+      },
       (r) => dispatch({ type: 'importInvoice', txs: r.transactions, card: r.card, invoice: r.invoice, cards: r.cards, linked: r.linked }),
-      () => `${items.length ? `${items.length} ${items.length === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}` : ''}${linkedLabel(!items.length)}${toSort ? ` · ${toSort} para classificar` : ''}`,
+      () => `${items.length ? `${items.length} ${items.length === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}` : ''}${linkedLabel(!items.length)}${toSort ? ` · ${toSort} para classificar` : ''}${rulesLabel(rules)}`,
       'Não deu para salvar os lançamentos. Tente de novo.',
     )
     if (ok) navigate('home')
@@ -369,7 +381,43 @@ export default function Invoice() {
     if (guess.category || guess.certainty === 'mixed') return guess.category
     return it.category && hasCategory(state, it.category) ? it.category : null
   }
-  const categoryOf = (i: number): CategoryId | null => (i in cats ? cats[i] : autoCategory(i))
+  /** Loja que vende de tudo (Amazon, Mercado Livre…): nunca vira regra */
+  const variedStore = (it: FileItem) => !!(mixedBrand(it.name) ?? (it.bankName ? mixedBrand(it.bankName) : undefined))
+  /** Pode virar regra: gasto com categoria escolhida pela pessoa, que não é de loja variada */
+  const canAlways = (i: number) => {
+    const c = cats[i]
+    return !!found && !!c && kindOfItem(found.items[i]) === 'expense' && !(i in transfers) && !(i in links) && !variedStore(found.items[i])
+  }
+  /** Regras marcadas: nome sem números → categoria. Itens iguais do arquivo já seguem a regra. */
+  const alwaysCats = new Map<string, CategoryId>()
+  for (const i of always) if (selected.has(i) && canAlways(i)) alwaysCats.set(ruleKey(found!.items[i].name), cats[i]!)
+  const fromAlways = (i: number): CategoryId | undefined => {
+    const it = found?.items[i]
+    if (!it || i in cats || kindOfItem(it) !== 'expense' || variedStore(it)) return undefined
+    return alwaysCats.get(ruleKey(it.name))
+  }
+  const categoryOf = (i: number): CategoryId | null => (i in cats ? cats[i] : (fromAlways(i) ?? autoCategory(i)))
+  /** Regra que já existe com essa categoria: não precisa oferecer de novo */
+  const ruleExists = (i: number) => {
+    const key = ruleKey(found?.items[i].name ?? '')
+    return state.categoryRules.some((r) => r.pattern === key && r.category === cats[i])
+  }
+  /** Salva as regras marcadas depois da importação. Se uma falhar, os lançamentos já entraram. */
+  async function saveRules() {
+    let saved = 0
+    for (const [pattern, category] of alwaysCats) {
+      const existing = state.categoryRules.find((r) => r.pattern === pattern)
+      try {
+        const rule = await rulesApi.save(pattern, category, existing?.id)
+        dispatch({ type: 'saveRule', rule })
+        saved++
+      } catch {
+        // A regra pode ser criada depois, em "Sem categoria"
+      }
+    }
+    return saved
+  }
+  const rulesLabel = (n: number) => (n ? ` · ${n} ${n === 1 ? 'regra salva' : 'regras salvas'}` : '')
   // Grupos decididos uma vez, quando a leitura chega: classificar um item não o faz pular de lugar
   const groups = useMemo(() => {
     const g: Record<Group, number[]> = { need: [], new: [], have: [] }
@@ -788,7 +836,8 @@ export default function Invoice() {
                             </select>
                           )}
                           {idx in cats && <span className="font-sat text-[12px] text-esk-lime-soft">ajustado</span>}
-                          {!(idx in cats) && on && k === 'expense' && category !== null && found.guesses[idx].certainty === 'suggestion' && <span className="font-sat text-[12px] text-esk-lilac">· sugestão</span>}
+                          {fromAlways(idx) && <span className="font-sat text-[12px] text-esk-lime-soft">· sempre assim</span>}
+                          {!(idx in cats) && !fromAlways(idx) && on && k === 'expense' && category !== null && found.guesses[idx].certainty === 'suggestion' && <span className="font-sat text-[12px] text-esk-lilac">· sugestão</span>}
                           <span className="font-sat text-[12px] text-esk-subtle">· {relativeDay(it.date, today())}</span>
                           {it.subscription && <span className="font-sat text-[12px] text-esk-subtle">· recorrente</span>}
                           {it.installment && (
@@ -800,6 +849,21 @@ export default function Invoice() {
                         </div>
                         {it.bankName && <p className="truncate pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-subtle">No banco: {it.bankName}</p>}
                         {why && <p className="pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-lilac">{why}</p>}
+                        {on && canAlways(idx) && !ruleExists(idx) && (
+                          <AlwaysToggle
+                            on={always.has(idx)}
+                            label={categoryMeta(state, cats[idx]!).label}
+                            same={found.items.filter((x, j) => j !== idx && fromAlways(j) !== undefined && ruleKey(x.name) === ruleKey(it.name)).length}
+                            onChange={(v) =>
+                              setAlways((prev) => {
+                                const next = new Set(prev)
+                                if (v) next.add(idx)
+                                else next.delete(idx)
+                                return next
+                              })
+                            }
+                          />
+                        )}
                         {match.status === 'similar' && <SameOrNot
                           options={match.options ?? [match.tx!]}
                           current={candidateOf(idx)!}
@@ -1038,6 +1102,33 @@ function ColumnPicker({ table, onUse }: { table: CsvTable; onUse: (m: CsvMapping
       <PrimaryButton disabled={!ready} onClick={() => onUse({ ...map })}>
         Ler arquivo
       </PrimaryButton>
+    </div>
+  )
+}
+
+/** "Sempre classificar assim": a categoria escolhida vale para as próximas importações desse nome. */
+function AlwaysToggle({ on, label, same, onChange }: { on: boolean; label: string; same: number; onChange: (on: boolean) => void }) {
+  return (
+    <div className="flex flex-col gap-1 pt-2 pl-[70px]">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        onClick={() => onChange(!on)}
+        className={cx(
+          'flex w-fit items-center gap-[6px] rounded-full px-3 py-[5px] font-sat text-[12px] transition',
+          on ? 'bg-esk-lime text-esk-ink' : 'text-esk-text-2 ring-1 ring-esk-track hover:text-white',
+        )}
+      >
+        <span className={cx('grid size-[14px] place-items-center rounded-[4px]', on ? 'bg-esk-ink/15' : 'ring-1 ring-esk-subtle')}>{on && <Check size={11} strokeWidth={2.6} />}</span>
+        Sempre classificar assim
+      </button>
+      {on && (
+        <p className="font-sat text-[12px] leading-[1.4] text-esk-subtle">
+          Nas próximas importações, esse nome já entra em {label}
+          {same > 0 ? ` · ${same === 1 ? 'outro igual neste arquivo também' : `outros ${same} iguais neste arquivo também`}` : ''}.
+        </p>
+      )}
     </div>
   )
 }

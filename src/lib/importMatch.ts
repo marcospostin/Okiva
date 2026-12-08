@@ -173,6 +173,8 @@ export function categoryGuesser(state: GuessState): (name: string, bankName?: st
     history.set(key, m)
   }
   const rules = new Map(state.categoryRules.filter((r) => own.has(r.category)).map((r) => [r.pattern, r.category]))
+  // Chave sem números ("UBER TRIP 1234" = "UBER TRIP 5678"); regras antigas guardaram o nome inteiro
+  const ruleOf = (s: string) => rules.get(ruleKey(s)) ?? rules.get(normalizeLabel(s))
 
   return (name, bankName) => {
     const key = normalizeLabel(name)
@@ -180,17 +182,32 @@ export function categoryGuesser(state: GuessState): (name: string, bankName?: st
     const bank = bankName ? normalizeLabel(bankName) : ''
     const brand = mixedBrand(name) ?? (bankName ? mixedBrand(bankName) : undefined)
     const ranked = [...(history.get(brand ?? key) ?? [])].sort((a, b) => b[1] - a[1]).map(([c]) => c)
-    const rule = rules.get(key) ?? (bank ? rules.get(bank) : undefined)
+    const rule = ruleOf(name) ?? (bankName ? ruleOf(bankName) : undefined)
     const options = [...new Set([...(rule ? [rule] : []), ...ranked])].slice(0, 3)
     if (brand) return { category: null, certainty: 'mixed', options }
-    // Mesmo com regra: se a pessoa usa categorias diferentes para esse nome, ele é variado
-    if (ranked.length > 1) return { category: null, certainty: 'mixed', options }
+    // A regra é a pessoa dizendo "sempre assim": vale mais que o histórico (que pode ter a categoria antiga)
     if (rule) return { category: rule, certainty: 'sure', options: [] }
+    // Sem regra: se a pessoa usa categorias diferentes para esse nome, ele é variado
+    if (ranked.length > 1) return { category: null, certainty: 'mixed', options }
     if (ranked.length === 1) return { category: ranked[0], certainty: 'suggestion', options: [] }
     const known = KNOWN.find(([p]) => p.test(key) || (!!bank && p.test(bank)))?.[1]
     if (known && own.has(known)) return { category: known, certainty: 'suggestion', options: [] }
     return { category: null, certainty: 'none', options: [] }
   }
+}
+
+/**
+ * Chave da regra "sempre classificar assim": o nome sem códigos e números longos, que mudam a cada
+ * compra ("UBER *TRIP 1234", "PADARIA X 0012", "PARC 04/10"). Números curtos ficam ("99 APP").
+ * Se sobrar pouco nome, vale o nome inteiro.
+ */
+export function ruleKey(name: string): string {
+  const key = normalizeLabel(name)
+  const cut = key
+    .replace(/\S*\d{3,}\S*|\b\d{1,2}\/\d{1,2}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+  return (cut.match(/[a-z]/g)?.length ?? 0) >= 3 ? cut : key
 }
 
 /** Nome da marca variada ("AMAZON MARKETPLACE SP" e "Amazon BR" → "amazon"), ou undefined. */
