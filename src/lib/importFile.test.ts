@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Transaction } from '../types'
 import { cleanName, dateOrder, decodeText, parseAmount, parseCsv, parseDate, parseOfx, readCsvTable, sampleOfx, toFileItems } from './importFile'
 import { categoryGuesser, isOwnName, matchItems } from './importMatch'
+import { accountEffect, balanceEffect } from './ledger'
 
 const T = '2026-12-03'
 const ofx = (tag: string, rows: string) => `OFXHEADER:100\n<OFX><${tag}><BANKTRANLIST>${rows}</BANKTRANLIST></${tag}></OFX>`
@@ -186,5 +187,36 @@ describe('categorias', () => {
     expect(guess([spent('Loja Z', 'outros')])('LOJA Z')).toMatchObject({ category: 'outros', certainty: 'suggestion' })
     expect(guess([spent('Loja Z', 'outros'), spent('Loja Z', 'alimentacao')])('LOJA Z').certainty).toBe('mixed')
     expect(guess()('XYZ 123').certainty).toBe('none')
+  })
+})
+
+describe('saldo com o banco', () => {
+  const ledger = (amt: string, d = '') => `<LEDGERBAL>\n<BALAMT>${amt}\n${d ? `<DTASOF>${d}000000[-3:BRT]\n` : ''}</LEDGERBAL>`
+  it('extrato: lê o saldo e o dia; sem dia, vale o último lançamento; sem saldo, nada', () => {
+    const rows = row('20261201', '-10,00', 'A', 'CAFE') + row('20261202', '50.00', 'B', 'PIX')
+    const withDay = `OFXHEADER:100\n<OFX><STMTRS><BANKTRANLIST>${rows}</BANKTRANLIST>${ledger('1234.56', '20261202')}</STMTRS></OFX>`
+    expect(parseOfx(withDay, T).bankBalance).toEqual({ amount: 1234.56, date: '2026-12-02' })
+    const noDay = `OFXHEADER:100\n<OFX><STMTRS><BANKTRANLIST>${rows}</BANKTRANLIST>${ledger('-5.00')}</STMTRS></OFX>`
+    expect(parseOfx(noDay, T).bankBalance).toEqual({ amount: -5, date: '2026-12-02' })
+    expect(parseOfx(ofx('STMTRS', rows), T).bankBalance).toBeUndefined()
+    // O saldo não vira lançamento
+    expect(parseOfx(withDay, T).lines).toHaveLength(2)
+  })
+  it('fatura: soma das compras separada da soma com estornos', async () => {
+    const f = await sampleOfx('card', new Date(2026, 11, 3)).text()
+    const r = toFileItems(parseOfx(f, T), 'card', T)
+    expect(Math.abs(r.bankBalance!.amount)).toBe(r.purchases)
+    expect(r.total).toBe(Math.round((r.purchases! - 45) * 100) / 100)
+  })
+  it('exemplo do extrato leva o saldo que a tela mandar', async () => {
+    const f = await sampleOfx('account', new Date(2026, 11, 3), 999.9).text()
+    expect(toFileItems(parseOfx(f, T), 'account', T).bankBalance).toEqual({ amount: 999.9, date: '2026-12-02' })
+    expect(parseOfx(await sampleOfx('account', new Date(2026, 11, 3)).text(), T).bankBalance).toBeUndefined()
+  })
+  it('lançamento que já estava no saldo fica fora do saldo', () => {
+    const t = asTx({ name: 'CAFE', amount: 10, date: '2026-12-01' })
+    expect(accountEffect(t, 'a', 'a', T)).toBe(-10)
+    expect(accountEffect({ ...t, alreadyInBalance: true }, 'a', 'a', T)).toBe(0)
+    expect(balanceEffect({ ...t, alreadyInBalance: true }, T)).toBe(0)
   })
 })

@@ -10,6 +10,7 @@
 import type { PostgrestError } from '@supabase/supabase-js'
 import type { Account, AppState, CapAlert, Card, CategoryId, CategoryRule, CustomCategory, Goal, GoalDeposit, InvoiceImport, NotificationPrefs, Recurrence, Stage, Transaction, User } from '../types'
 import { initialState } from '../data/mock'
+import { toISO } from '../lib/format'
 
 const initialPrefs = initialState.notificationPrefs
 import type { Database } from './database.types'
@@ -110,6 +111,8 @@ export const toTx = (r: Row<'transactions'>): Transaction => ({
   recurrenceId: r.recurrence_id ?? undefined,
   posted: r.posted,
   alreadyInInvoice: r.already_in_invoice || undefined,
+  // `|| undefined`: antes da migration a coluna ainda não vem
+  alreadyInBalance: r.already_in_balance || undefined,
   removedCard: r.removed_card ?? undefined,
   externalId: r.external_id ?? undefined,
   linkedInvoiceId: r.linked_invoice_id ?? undefined,
@@ -137,6 +140,7 @@ const toAccount = (r: Row<'accounts'>): Account => ({
   name: r.name,
   kind: r.kind,
   startingBalance: num(r.starting_balance),
+  startedOn: r.created_at ? toISO(new Date(r.created_at)) : undefined,
   nickname: r.nickname ?? undefined,
   parentId: r.parent_id ?? undefined,
   reconciledOn: r.reconciled_on ?? undefined,
@@ -409,6 +413,7 @@ export const sbInvoicesApi = {
       // Transferência: uma das contas é a do extrato (o banco confere)
       ...(t.kind === 'transfer' ? { account_id: t.accountId ?? null, transfer_account_id: t.transferAccountId ?? null } : {}),
       in_invoice: t.alreadyInInvoice ?? false,
+      in_balance: t.alreadyInBalance ?? false,
       // A tela já decidiu a categoria (loja variada fica sem, mesmo com regra)
       skip_rules: true,
     }))

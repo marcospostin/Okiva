@@ -31,7 +31,8 @@ export function cardEffect(t: Transaction, today: string): { cardId: string; del
 
 /** Quanto o lançamento mexe no saldo (0 para gasto no cartão e para datas futuras). */
 export function balanceEffect(t: Transaction, today: string) {
-  if (t.date > today) return 0
+  // Já estava no saldo quando foi importado: fica no histórico sem somar de novo
+  if (t.date > today || t.alreadyInBalance) return 0
   const k = kindOf(t)
   if (k === 'income') return t.amount
   if (k === 'invoice_payment') return -t.amount
@@ -46,7 +47,7 @@ export function balanceEffect(t: Transaction, today: string) {
 
 /** Quanto o lançamento mexe no saldo de UMA conta (transferência tira de uma e põe na outra). */
 export function accountEffect(t: Transaction, accountId: string, fallbackId: string | undefined, today: string) {
-  if (t.date > today) return 0
+  if (t.date > today || t.alreadyInBalance) return 0
   if (kindOf(t) === 'transfer') {
     if (t.transferAccountId === accountId) return t.amount
     return (t.accountId ?? fallbackId) === accountId ? -t.amount : 0

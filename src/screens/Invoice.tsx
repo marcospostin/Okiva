@@ -5,10 +5,10 @@ import type { CategoryId, Transaction } from '../types'
 import { Asset, CategoryRowIcon } from '../components/icons'
 import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListRow, Page, PrimaryButton, ProgressBar, RoundButton, ScreenHeader, SectionHeader } from '../components/ui'
 import { today } from '../data/mock'
-import { brl, brlShort, longDate, privateMoney, relativeDay, uid } from '../lib/format'
+import { brl, brlShort, longDate, privateMoney, relativeDay, toISO, uid } from '../lib/format'
 import { decodeText, ImportFileError, parseCsv, parseOfx, readCsvTable, rememberedMapping, rememberMapping, sampleOfx, toFileItems, type CsvMapping, type CsvTable, type FileItem, type FileReading, type ParsedFile } from '../lib/importFile'
 import { categoryGuesser, isOwnName, matchItems, type CategoryGuess, type Match } from '../lib/importMatch'
-import { INCOME_SOURCES, isIncomeSource } from '../lib/ledger'
+import { accountEffect, INCOME_SOURCES, isIncomeSource, kindOf, round2 } from '../lib/ledger'
 import { invoiceFileKind, readInvoice, withInstallments, type InvoiceFileKind, type InvoiceItem, type InvoiceResult } from '../services/ai'
 import { DemoNotice } from '../components/DemoNotice'
 import { invoicesApi, type TransactionInput } from '../services/finance'
@@ -25,6 +25,8 @@ interface Found extends Omit<InvoiceResult, 'items'> {
   payments: FileReading['payments']
   unread: number
   warning?: string
+  bankBalance?: FileReading['bankBalance']
+  purchases?: number
 }
 type Phase =
   | { name: 'pick' }
@@ -77,8 +79,16 @@ export default function Invoice() {
   }
   const hidden = state.hideBalance
   const card = state.cards.find((c) => c.id === cardId) ?? null
-  /** Último dia em que a pessoa informou a fatura: cadastro do cartão, conferência ou importação antiga (que trocava o total) */
-  const base = card ? [card.startedOn ?? '', card.reconciledOn ?? '', ...state.invoices.filter((i) => i.cardId === card.id && i.previousInvoice !== null).map((i) => i.importedAt)].sort().pop()! : ''
+  const account = state.accounts.find((a) => a.id === accountId) ?? null
+  /**
+   * Último dia em que a pessoa informou o valor. Cartão: cadastro, conferência ou importação antiga (que trocava o total).
+   * Conta: cadastro (o saldo inicial) ou conferência com o banco.
+   */
+  const base = card
+    ? [card.startedOn ?? '', card.reconciledOn ?? '', ...state.invoices.filter((i) => i.cardId === card.id && i.previousInvoice !== null).map((i) => i.importedAt)].sort().pop()!
+    : account
+      ? [account.startedOn ?? '', account.reconciledOn ?? ''].sort().pop()!
+      : ''
   const isBefore = (it: Pick<FileItem, 'date'>) => !!base && it.date <= base
   const fileInput = useRef<HTMLInputElement>(null)
   const photoInput = useRef<HTMLInputElement>(null)
@@ -135,7 +145,9 @@ export default function Invoice() {
     const guess = categoryGuesser(state)
     setSelected(new Set(r.items.flatMap((it, i) => (matches[i].status === 'new' && !it.ownTransfer && !it.unsureCredit ? [i] : []))))
     // Com valor inicial ou conferência, o normal é já estar lá; com zero, só a pessoa sabe
-    setCounted(card && (card.openingInvoice > 0 || base > (card.startedOn ?? '')) ? true : null)
+    setCounted(
+      card ? (card.openingInvoice > 0 || base > (card.startedOn ?? '') ? true : null) : account && (account.startingBalance !== 0 || base > (account.startedOn ?? '')) ? true : null,
+    )
     setCats({})
     setPayCards({})
     setLinks({})
@@ -227,7 +239,7 @@ export default function Invoice() {
   /** Extrato de conta: entradas viram receitas, saídas viram gastos da conta e o pagamento abate a fatura do cartão */
   async function confirmStatement(result: Found) {
     const chosen = result.items.map((it, i) => ({ it, i })).filter(({ i }) => selected.has(i))
-    const items: TransactionInput[] = chosen.map(({ it, i }) => {
+    const built: TransactionInput[] = chosen.map(({ it, i }) => {
       const k = kindOfItem(it)
       if (i in transfers) {
         // Entre as contas da pessoa: sai desta (gasto no extrato) ou entra nesta (entrada no extrato)
@@ -242,6 +254,8 @@ export default function Invoice() {
         return { kind: 'income', name: it.name, category: categoryOf(i) ?? 'receita_outros', amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
       return { kind: 'expense', name: it.name, category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
     })
+    // De antes do cadastro ou da conferência e a pessoa disse que já estavam no saldo: não somam de novo
+    const items = built.map((t, n) => (counted === true && isBefore(chosen[n].it) ? { ...t, alreadyInBalance: true } : t))
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
     const outflow = Math.round(items.filter((t) => t.kind !== 'income' && !(t.kind === 'transfer' && t.transferAccountId === accountId)).reduce((s, t) => s + t.amount, 0) * 100) / 100
     const ok = await run(
@@ -255,6 +269,55 @@ export default function Invoice() {
   }
 
   const found = phase.name === 'found' ? phase.result : null
+
+  /** Saldo da conta no Okiva num dia (como o saldo de hoje, mas só até aquele dia) */
+  const balanceOn = (day: string) => (account ? account.startingBalance + state.transactions.reduce((s, x) => s + accountEffect(x, account.id, state.accounts[0]?.id, day), 0) : 0)
+
+  /**
+   * Extrato com saldo do banco: compara com o saldo do Okiva no mesmo dia, já contando o que vai entrar.
+   * Só mostra; ajuste, se precisar, é a pessoa que faz em "Conferir saldo".
+   */
+  function balanceCheck() {
+    const bank = found?.bankBalance
+    if (!found || !account || !bank) return null
+    const today = todayISO()
+    const day = bank.date > today ? today : bank.date
+    // Arquivo que termina antes do cadastro: o saldo inicial já conta coisas de depois, não dá para comparar
+    if (day < (account.startedOn ?? '')) return null
+    const first = state.accounts[0]?.id
+    const counts = (it: FileItem) => it.date <= day && !(counted === true && isBefore(it))
+    const added = found.items.reduce((s, it, i) => s + (selected.has(i) && counts(it) ? signed(it) : 0), 0)
+    // Ligar com o valor do banco muda o saldo pela diferença
+    const fix = linkedIdx.reduce((s, i) => {
+      const tx = candidateOf(i)
+      const v = bankAmountOf(i)
+      return tx && v !== undefined ? s + accountEffect({ ...tx, amount: v }, account.id, first, day) - accountEffect(tx, account.id, first, day) : s
+    }, 0)
+    const okiva = round2(balanceOn(day) + added + fix)
+    const left = found.items.flatMap((it, i) => (!selected.has(i) && !(i in links) && found.matches[i].status !== 'imported' && counts(it) ? [signed(it)] : []))
+    const start = found.items.reduce((m, it) => (it.fileDate < m ? it.fileDate : m), day)
+    const linkedIds = new Set(Object.values(links))
+    // Lançados à mão nesse período e que o arquivo não trouxe (nem foram ligados)
+    const onlyHere = state.transactions.filter((x) => !x.externalId && !linkedIds.has(x.id) && x.date >= start && x.date <= day && kindOf(x) !== 'adjustment' && accountEffect(x, account.id, first, day) !== 0).length
+    return { day, bank: bank.amount, okiva, diff: round2(bank.amount - okiva), left: left.length, leftSum: round2(left.reduce((s, v) => s + v, 0)), onlyHere }
+  }
+
+  /** Fatura: o total que o banco informa e a soma do arquivo. Só informação. */
+  function cardTotalCheck() {
+    if (!found?.bankBalance) return null
+    const bank = Math.abs(found.bankBalance.amount)
+    // Uns bancos informam só as compras, outros já descontam os estornos: vale a soma mais perto
+    const sum = found.purchases !== undefined && Math.abs(found.purchases - bank) < Math.abs(found.total - bank) ? found.purchases : found.total
+    return { bank, sum, diff: round2(bank - sum), onlyPurchases: sum !== found.total }
+  }
+
+  /** Exemplo da demonstração: o saldo do banco é o do Okiva ontem, para "bater" quando os lançamentos já estavam lá */
+  function sampleFile() {
+    const y = today()
+    y.setDate(y.getDate() - 1)
+    return sampleOfx(destType, today(), destType === 'account' && account ? round2(balanceOn(toISO(y))) : undefined)
+  }
+
   /** Opção do parecido que a pessoa está vendo (a ligada, a escolhida ou a mais perto) */
   const candidateOf = (i: number) => {
     const m = found?.matches[i]
@@ -329,10 +392,12 @@ export default function Invoice() {
   const selectedNet = selectedItems.reduce((s, it) => s + signed(it), 0)
   // "0 - x" evita o -0, que apareceria como "-R$ 0,00".
   const selectedTotal = statement ? selectedNet : 0 - selectedNet
-  const beforeBase = card ? selectedItems.filter(isBefore) : []
+  const beforeBase = card || account ? selectedItems.filter(isBefore) : []
   // Ligar com o valor do banco num gasto do cartão muda a fatura pela diferença
   const linkDelta = card ? linkedIdx.reduce((s, i) => { const tx = candidateOf(i); const v = bankAmountOf(i); return tx && v !== undefined && !tx.alreadyInInvoice ? s + v - Math.abs(tx.amount) : s }, 0) : 0
   const delta = linkDelta - selectedItems.filter((it) => !(counted === true && isBefore(it))).reduce((s, it) => s + signed(it), 0)
+  const check = found?.statement ? balanceCheck() : null
+  const cardTotal = card && found?.bankBalance ? cardTotalCheck() : null
   const incomes = found ? found.items.filter((it) => kindOfItem(it) === 'income').length : 0
   const net = found ? found.items.reduce((s, it) => s + signed(it), 0) : 0
   const reads = destType === 'account' ? 'extrato' : 'fatura'
@@ -460,7 +525,7 @@ export default function Invoice() {
                 <ActionRow icon={<Camera size={24} strokeWidth={1.8} className="text-esk-ink" />} label={destType === 'account' ? 'Tirar foto do extrato' : 'Tirar foto da fatura'} onClick={() => photoInput.current?.click()} />
               )}
               {phase.name === 'pick' && (USE_MOCK || state.user?.demo) && (
-                <LinkButton onClick={() => start(sampleOfx(destType, today()))}>Usar um arquivo de exemplo</LinkButton>
+                <LinkButton onClick={() => start(sampleFile())}>Usar um arquivo de exemplo</LinkButton>
               )}
             </div>
             {phase.name === 'columns' && <ColumnPicker table={phase.table} onUse={useColumns} />}
@@ -785,27 +850,51 @@ export default function Invoice() {
                   </Note>
                 )}
 
-                {card && beforeBase.length > 0 && (
+                {beforeBase.length > 0 && (
                   <div className="flex flex-col gap-2" role="group" aria-labelledby="before-base">
                     <p id="before-base" className="font-sat text-[15px] leading-[1.4] font-medium text-white">
-                      {beforeBase.length === 1 ? '1 lançamento é' : `${beforeBase.length} lançamentos são`} de até {longDate(base)}. Já {beforeBase.length === 1 ? 'estava' : 'estavam'} no valor da fatura que você informou?
+                      {beforeBase.length === 1 ? '1 lançamento é' : `${beforeBase.length} lançamentos são`} de até {longDate(base)}
+                      {card
+                        ? `. Já ${beforeBase.length === 1 ? 'estava' : 'estavam'} no valor da fatura que você informou?`
+                        : `, quando você ${base === account?.reconciledOn ? 'conferiu o saldo' : 'cadastrou a conta'}. Já ${beforeBase.length === 1 ? 'estava' : 'estavam'} no saldo?`}
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <Chip active={counted === true} onClick={() => setCounted(true)}>
-                        Sim, já estavam
+                        {card ? 'Sim, já estavam' : 'Já estavam no saldo'}
                       </Chip>
                       <Chip active={counted === false} onClick={() => setCounted(false)}>
-                        Não, somar
+                        {card ? 'Não, somar' : 'Ainda não'}
                       </Chip>
                     </div>
                     <p className="font-sat text-[13px] leading-[1.45] text-esk-subtle">
                       {counted === null
                         ? 'Escolha uma opção para confirmar.'
                         : counted
-                          ? 'Entram no histórico e nos relatórios, sem somar de novo na fatura.'
-                          : 'Somam na fatura como as outras compras.'}
+                          ? card
+                            ? 'Entram no histórico e nos relatórios, sem somar de novo na fatura.'
+                            : 'Entram no histórico e nos relatórios, sem mexer no saldo de novo.'
+                          : card
+                            ? 'Somam na fatura como as outras compras.'
+                            : 'Mexem no saldo como os outros lançamentos.'}
                     </p>
                   </div>
+                )}
+                {check && (
+                  <Note tone={check.diff === 0 ? undefined : 'lilac'}>
+                    {check.diff === 0 ? (
+                      <>
+                        <span className="text-white">Saldo com o banco: bateu.</span> Em {longDate(check.day)}, a conta fica com {privateMoney(brl(check.okiva), hidden)} no Okiva, igual ao banco.
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-white">Saldo com o banco: diferença de {privateMoney(brl(Math.abs(check.diff)), hidden)}.</span> Em {longDate(check.day)}, o banco informa {privateMoney(brl(check.bank), hidden)} e o Okiva fica com {privateMoney(brl(check.okiva), hidden)} depois de importar.
+                        {check.left > 0 && ` ${check.left === 1 ? '1 lançamento do arquivo está desmarcado' : `${check.left} lançamentos do arquivo estão desmarcados`} (${check.leftSum < 0 ? '−' : '+'} ${privateMoney(brl(Math.abs(check.leftSum)), hidden)}).`}
+                        {check.onlyHere > 0 && ` ${check.onlyHere === 1 ? '1 lançamento seu desse período não está' : `${check.onlyHere} lançamentos seus desse período não estão`} no arquivo.`}
+                        {counted === true && beforeBase.length > 0 && ` ${beforeBase.length === 1 ? 'O marcado' : `Os ${beforeBase.length} marcados`} como “já estavam no saldo” não ${beforeBase.length === 1 ? 'mexe' : 'mexem'} no saldo.`}
+                        {' '}O Okiva não cria ajuste sozinho: se precisar, use “Conferir saldo” na conta.
+                      </>
+                    )}
+                  </Note>
                 )}
                 {linkedIdx.length > 0 && (
                   <Note>
@@ -815,6 +904,14 @@ export default function Invoice() {
                 {card && (selected.size > 0 || linkDelta !== 0) && (
                   <Note>
                     Fatura do cartão no Okiva: {privateMoney(brl(card.invoice), hidden)} → <span className="text-white">{privateMoney(brl(card.invoice + delta), hidden)}</span>. Compras somam e estornos diminuem. O total das compras deste arquivo, menos estornos, é {privateMoney(brl(found.total), hidden)}.
+                  </Note>
+                )}
+                {cardTotal && (
+                  <Note>
+                    O banco informa o total de {privateMoney(brl(cardTotal.bank), hidden)} e {cardTotal.onlyPurchases ? 'a soma só das compras, sem descontar estornos,' : 'a soma do arquivo'} dá {privateMoney(brl(cardTotal.sum), hidden)}.
+                    {cardTotal.diff === 0
+                      ? ' Bateu.'
+                      : ` Diferença de ${privateMoney(brl(Math.abs(cardTotal.diff)), hidden)}: pode ser arredondamento do banco ou um lançamento que não veio no arquivo. É só informação, nada muda por causa disso.`}
                   </Note>
                 )}
                 {found.items.length > 0 && groups.have.length === found.items.length && <Note>Tudo deste arquivo já está no Okiva. Não há nada novo para importar.</Note>}

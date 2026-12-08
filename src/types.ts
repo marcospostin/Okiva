@@ -63,6 +63,8 @@ export interface Transaction {
   posted?: boolean
   /** Parcela que já estava no valor da fatura informado (cadastro do cartão) ou lido (importação): não soma de novo */
   alreadyInInvoice?: boolean
+  /** Extrato importado: já estava no saldo da conta (de antes do cadastro ou da conferência), não soma de novo */
+  alreadyInBalance?: boolean
   /** Cartão que foi removido (nome). Compra fica fora do saldo; pagamento de fatura continua tirando do saldo */
   removedCard?: string
   source: 'manual' | 'fatura'
@@ -197,6 +199,8 @@ export interface Account {
   name: string
   kind: AccountKind
   startingBalance: number
+  /** Dia em que a conta foi cadastrada (yyyy-mm-dd): o saldo inicial vale a partir dele */
+  startedOn?: string
   /** Apelido opcional ("Dia a dia"). `name` é o banco. Subconta não usa. */
   nickname?: string
   /** Subconta (poupança, caixinha… nome livre) desta conta. Um nível só. */

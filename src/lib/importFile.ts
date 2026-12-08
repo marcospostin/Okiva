@@ -24,6 +24,14 @@ export interface ParsedFile {
   lines: RawLine[]
   /** Linhas com data ou valor que não deu para entender */
   unread: number
+  /** Saldo que o banco informa no arquivo (OFX: LEDGERBAL). Na fatura, é o total dela (com sinal do banco). */
+  bankBalance?: BankBalance
+}
+
+export interface BankBalance {
+  amount: number
+  /** Dia do saldo (yyyy-mm-dd) */
+  date: string
 }
 
 /** Erro com mensagem pronta para a pessoa. */
@@ -149,7 +157,17 @@ export function parseOfx(text: string, today: string): ParsedFile {
     lines.push({ date, amount, name: clean(full) || 'Sem descrição', bankId: bankId || undefined, hint: tag('TRNTYPE') })
   }
   const source = /<(CCSTMTRS|CREDITCARDMSGSRSV1)>/i.test(text) ? 'card' : /<(STMTRS|BANKMSGSRSV1)>/i.test(text) ? 'account' : null
-  return { source, lines, unread }
+  return { source, lines, unread, bankBalance: ledgerBalance(text, lines, today) }
+}
+
+/** Saldo do fim do arquivo. Sem data no arquivo, vale o dia do último lançamento. */
+function ledgerBalance(text: string, lines: RawLine[], today: string): BankBalance | undefined {
+  const block = text.split(/<LEDGERBAL>/i)[1]?.split(/<\/LEDGERBAL>|<AVAILBAL>|<\/STMTRS>|<\/CCSTMTRS>/i)[0]
+  if (!block) return undefined
+  const tag = (t: string) => clean(block.match(new RegExp(`<${t}>([^<\\r\\n]*)`, 'i'))?.[1] ?? '')
+  const amount = parseAmount(tag('BALAMT'))
+  const date = parseDate(tag('DTASOF'), 'dmy', today) ?? lines.reduce((max, l) => (l.date > max ? l.date : max), '')
+  return amount === null || !date ? undefined : { amount, date }
 }
 
 /* ------------------------------------------------------------------- CSV */
@@ -314,6 +332,10 @@ export interface FileReading {
   unread: number
   /** Avisa quando o arquivo parece de outro lugar */
   warning?: string
+  /** Saldo (conta) ou total da fatura (cartão) que o banco informa no arquivo */
+  bankBalance?: BankBalance
+  /** Fatura: soma só das compras (alguns bancos informam o total sem descontar estornos) */
+  purchases?: number
 }
 
 const PAYMENT = /pag(amento|to|\.)?\b.*(fatura|cart[aã]o)|fatura.*(paga|cart[aã]o)|d[eé]b(ito)?\.? aut.*(fatura|cart[aã]o)/i
@@ -410,6 +432,8 @@ export function toFileItems(file: ParsedFile, target: ImportTarget, today: strin
     items,
     payments,
     total: Math.max(0, round2(spent)),
+    bankBalance: file.bankBalance,
+    purchases: target === 'card' ? round2(items.reduce((s, it) => s + (it.kind === 'expense' ? it.amount : 0), 0)) : undefined,
     unread: file.unread,
     warning: file.source === 'account' && target === 'card' ? 'Esse arquivo parece um extrato de conta, mas você escolheu um cartão. Confira antes de confirmar.' : undefined,
   }
@@ -441,7 +465,7 @@ export function rememberMapping(t: CsvTable, m: CsvMapping) {
 /* ---------------------------------------------------------- arquivo de exemplo */
 
 /** Arquivo fictício da demonstração: passa pela mesma leitura de um arquivo de verdade. */
-export function sampleOfx(target: ImportTarget, now: Date): File {
+export function sampleOfx(target: ImportTarget, now: Date, balance?: number): File {
   const day = (ago: number) => toISO(new Date(now.getFullYear(), now.getMonth(), now.getDate() - ago)).replace(/-/g, '')
   const data: [string, number, number][] =
     target === 'account'
@@ -449,5 +473,8 @@ export function sampleOfx(target: ImportTarget, now: Date): File {
       : [['NETFLIX.COM', -55.9, 12], ['SPOTIFY', -23.9, 11], ['UBER TRIP', -31.5, 3], ['IFOOD', -64.8, 2], ['AMAZON MARKETPLACE', -219.9, 8], ['MERCADOLIVRE', -1799, 6], ['AMAZON PRIME', -19.9, 10], ['DROGARIA SAO PAULO', -56.4, 7], ['SUPERMERCADO BOA COMPRA', -287.35, 4], ['GELADEIRA PARC 04/10', -210, 9], ['PAGAMENTO RECEBIDO', 900, 14], ['ESTORNO LOJA TESTE', 45, 5]]
   const body = data.map(([n, v, ago], i) => `<STMTTRN>\n<TRNTYPE>${v < 0 ? 'DEBIT' : 'CREDIT'}\n<DTPOSTED>${day(ago)}120000[-3:BRT]\n<TRNAMT>${v.toFixed(2)}\n<FITID>EX${target}${i}\n<MEMO>${n}\n</STMTTRN>`).join('\n')
   const tag = target === 'card' ? 'CREDITCARDMSGSRSV1' : 'BANKMSGSRSV1'
-  return new File([`OFXHEADER:100\nDATA:OFXSGML\n\n<OFX>\n<${tag}>\n<BANKTRANLIST>\n${body}\n</BANKTRANLIST>\n</${tag}>\n</OFX>`], target === 'card' ? 'fatura-exemplo.ofx' : 'extrato-exemplo.ofx')
+  // Fatura: o banco informa o total das compras (negativo). Conta: o saldo que a tela mandar.
+  const total = target === 'card' ? -data.reduce((s, [, v]) => s + (v < 0 ? -v : 0), 0) : balance
+  const ledger = total === undefined ? '' : `\n<LEDGERBAL>\n<BALAMT>${total.toFixed(2)}\n<DTASOF>${day(1)}\n</LEDGERBAL>`
+  return new File([`OFXHEADER:100\nDATA:OFXSGML\n\n<OFX>\n<${tag}>\n<BANKTRANLIST>\n${body}\n</BANKTRANLIST>${ledger}\n</${tag}>\n</OFX>`], target === 'card' ? 'fatura-exemplo.ofx' : 'extrato-exemplo.ofx')
 }
