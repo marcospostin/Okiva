@@ -143,7 +143,7 @@ const NOT_MIXED = /amazon ?(prime|music|kindle)|amzn ?prime|prime ?video|kindle 
 const KNOWN: [RegExp, CategoryId][] = [
   [NOT_MIXED, 'assinaturas'],
   [/netflix|spotify|disney ?(plus|\+)|\bhbo\b|deezer|youtube ?premium|globoplay|icloud|google ?one|apple\.com\/bill/, 'assinaturas'],
-  [/\buber ?eats|ifood|rappi|supermercado|\bhortifruti|padaria|restaurante|lanchonete|pizzaria|acougue|carrefour|assai|atacadao|pao de acucar/, 'alimentacao'],
+  [/\buber ?eats|ifood|^ifd ?\*|rappi|supermercado|\bhortifruti|padaria|restaurante|lanchonete|pizzaria|acougue|carrefour|assai|atacadao|pao de acucar/, 'alimentacao'],
   [/\buber\b|\b99 ?(app|pop|taxi)|\bcabify|posto|combustivel|ipiranga|estacionamento|sem parar|\bmetro\b|bilhete unico/, 'transporte'],
   [/farmacia|drogaria|drogasil|droga ?raia|pague ?menos|hospital|clinica|laboratorio/, 'saude'],
   [/\benel\b|\bcemig\b|\bcopel\b|\bcpfl\b|\bsabesp\b|\blight\b|condominio|aluguel/, 'moradia'],
@@ -161,7 +161,7 @@ export interface CategoryGuess {
 
 type GuessState = Pick<AppState, 'transactions' | 'categoryRules' | 'customCategories'>
 
-export function categoryGuesser(state: GuessState): (name: string) => CategoryGuess {
+export function categoryGuesser(state: GuessState): (name: string, bankName?: string) => CategoryGuess {
   const own = new Set(state.customCategories.map((c) => c.id))
   const history = new Map<string, Map<CategoryId, number>>()
   for (const t of state.transactions) {
@@ -174,18 +174,20 @@ export function categoryGuesser(state: GuessState): (name: string) => CategoryGu
   }
   const rules = new Map(state.categoryRules.filter((r) => own.has(r.category)).map((r) => [r.pattern, r.category]))
 
-  return (name) => {
+  return (name, bankName) => {
     const key = normalizeLabel(name)
-    const brand = mixedBrand(name)
+    // O nome do banco ("IFD*…") também vale: regras antigas e lojas conhecidas que o código denuncia
+    const bank = bankName ? normalizeLabel(bankName) : ''
+    const brand = mixedBrand(name) ?? (bankName ? mixedBrand(bankName) : undefined)
     const ranked = [...(history.get(brand ?? key) ?? [])].sort((a, b) => b[1] - a[1]).map(([c]) => c)
-    const rule = rules.get(key)
+    const rule = rules.get(key) ?? (bank ? rules.get(bank) : undefined)
     const options = [...new Set([...(rule ? [rule] : []), ...ranked])].slice(0, 3)
     if (brand) return { category: null, certainty: 'mixed', options }
     // Mesmo com regra: se a pessoa usa categorias diferentes para esse nome, ele é variado
     if (ranked.length > 1) return { category: null, certainty: 'mixed', options }
     if (rule) return { category: rule, certainty: 'sure', options: [] }
     if (ranked.length === 1) return { category: ranked[0], certainty: 'suggestion', options: [] }
-    const known = KNOWN.find(([p]) => p.test(key))?.[1]
+    const known = KNOWN.find(([p]) => p.test(key) || (!!bank && p.test(bank)))?.[1]
     if (known && own.has(known)) return { category: known, certainty: 'suggestion', options: [] }
     return { category: null, certainty: 'none', options: [] }
   }

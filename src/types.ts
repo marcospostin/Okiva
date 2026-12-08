@@ -65,6 +65,8 @@ export interface Transaction {
   alreadyInInvoice?: boolean
   /** Extrato importado: já estava no saldo da conta (de antes do cadastro ou da conferência), não soma de novo */
   alreadyInBalance?: boolean
+  /** Importado: nome como está no banco (sem documento e conta), quando o Okiva limpou o nome */
+  bankName?: string
   /** Cartão que foi removido (nome). Compra fica fora do saldo; pagamento de fatura continua tirando do saldo */
   removedCard?: string
   source: 'manual' | 'fatura'

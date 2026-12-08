@@ -34,6 +34,8 @@ function textOf(state: AppState, t: Transaction) {
   const [y, m, d] = t.date.split('-')
   const parts = [
     t.name,
+    // Busca também pelo nome como está na fatura ou no extrato
+    t.bankName ?? '',
     k === 'income'
       ? `receita entrada ${incomeLabel(t.category)}`
       : k === 'invoice_payment'

@@ -49,6 +49,35 @@ describe('nomes', () => {
     const f = parseOfx(ofx('BANKMSGSRSV1', row('20261201', '-10', 'x1', 'Transferência enviada pelo Pix - Loja Boa - 12.345.678/0001-90 - MAX IP (1) Agência: 1')), T)
     expect(toFileItems(f, 'account', T).items[0]).toMatchObject({ name: 'Loja Boa', subscription: false, kind: 'expense' })
   })
+  it('tira o código de quem cobrou e o número solto do fim, nunca palavras', () => {
+    const n = (s: string) => cleanName(s).name
+    expect(n('IFD*IFOOD CLUB')).toBe('IFOOD CLUB')
+    expect(n('PAG*JoseDaSilva')).toBe('JoseDaSilva')
+    expect(n('MP *LOJINHA')).toBe('LOJINHA')
+    expect(n('EBN *SPOTIFY')).toBe('SPOTIFY')
+    expect(n('POSTO SHELL 004512')).toBe('POSTO SHELL')
+    // Marca com asterisco que não é intermediária fica como está
+    expect(n('UBER *TRIP')).toBe('UBER *TRIP')
+    expect(n('AMAZONMKTPLC*PEDIDO')).toBe('AMAZONMKTPLC*PEDIDO')
+    // Só número: não some
+    expect(n('IFD*123456')).toBe('123456')
+    expect(n('LOJA 2025')).toBe('LOJA')
+    expect(n('AB 12345')).toBe('AB 12345')
+  })
+  it('guarda o nome do banco (sem documento) só quando limpou algo', () => {
+    const items = (rows: string, tag = 'CREDITCARDMSGSRSV1', to: 'card' | 'account' = 'card') => toFileItems(parseOfx(ofx(tag, rows), T), to, T).items
+    const card = items(row('20261201', '-30', 'c1', 'IFD*RESTAURANTE BOM') + row('20261201', '-10', 'c2', 'PADARIA') + row('20261201', '-210', 'c3', 'GELADEIRA PARC 04/10'))
+    expect(card.map((i) => [i.name, i.bankName])).toEqual([['RESTAURANTE BOM', 'IFD*RESTAURANTE BOM'], ['PADARIA', undefined], ['Geladeira', 'GELADEIRA PARC 04/10']])
+    const pix = items(row('20261201', '-10', 'p1', 'Transferência enviada pelo Pix - Fulana - •••.123.456-•• - BANCO X (1) Agência: 1 Conta: 2-3'), 'BANKMSGSRSV1', 'account')[0]
+    expect(pix.bankName).toBe('Transferência enviada pelo Pix - Fulana')
+    expect(cleanName('Transferência Recebida - 12.345.678 FULANO - 12.345.678/0001-90 - MAX IP (0001)').about).toBe('Transferência Recebida - FULANO')
+  })
+  it('loja conhecida pelo código do banco', () => {
+    const guess = categoryGuesser({ transactions: [], categoryRules: [{ id: 'r', pattern: 'ifd*restaurante bom', category: 'lazer' }], customCategories: [{ id: 'alimentacao', label: 'Alimentação', color: '#000' }, { id: 'lazer', label: 'Lazer', color: '#000' }] as never })
+    expect(guess('RESTAURANTE X', 'IFD*RESTAURANTE X')).toMatchObject({ category: 'alimentacao', certainty: 'suggestion' })
+    // Regra antiga, feita com o nome do banco, continua valendo
+    expect(guess('RESTAURANTE BOM', 'IFD*RESTAURANTE BOM')).toMatchObject({ category: 'lazer', certainty: 'sure' })
+  })
 })
 
 describe('OFX', () => {

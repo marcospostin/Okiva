@@ -154,7 +154,7 @@ export default function Invoice() {
     setPicks({})
     setTransfers(r.statement ? Object.fromEntries(r.items.flatMap((it, i) => (it.ownTransfer && matches[i].status === 'new' ? [[i, subOf()]] : []))) : {})
     setExpanded(new Set())
-    setPhase({ name: 'found', result: { ...r, matches, guesses: r.items.map((it) => guess(it.name)) } })
+    setPhase({ name: 'found', result: { ...r, matches, guesses: r.items.map((it) => guess(it.name, it.bankName)) } })
   }
 
   function useColumns(map: CsvMapping) {
@@ -205,6 +205,7 @@ export default function Invoice() {
               category: kindOfItem(it) === 'refund' ? null : it.category,
               amount: kindOfItem(it) === 'refund' ? -it.amount : it.amount,
               alreadyInInvoice: (!!card && isBefore(it) && counted === true) || undefined,
+              bankName: it.bankName,
               date: it.date,
               method: card ? { type: 'card', cardId: card.id } : { type: 'pix' },
               source: 'fatura',
@@ -255,7 +256,7 @@ export default function Invoice() {
       return { kind: 'expense', name: it.name, category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
     })
     // De antes do cadastro ou da conferência e a pessoa disse que já estavam no saldo: não somam de novo
-    const items = built.map((t, n) => (counted === true && isBefore(chosen[n].it) ? { ...t, alreadyInBalance: true } : t))
+    const items = built.map((t, n) => ({ ...t, bankName: chosen[n].it.bankName, ...(counted === true && isBefore(chosen[n].it) ? { alreadyInBalance: true } : {}) }))
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
     const outflow = Math.round(items.filter((t) => t.kind !== 'income' && !(t.kind === 'transfer' && t.transferAccountId === accountId)).reduce((s, t) => s + t.amount, 0) * 100) / 100
     const ok = await run(
@@ -797,6 +798,7 @@ export default function Invoice() {
                             </span>
                           )}
                         </div>
+                        {it.bankName && <p className="truncate pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-subtle">No banco: {it.bankName}</p>}
                         {why && <p className="pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-lilac">{why}</p>}
                         {match.status === 'similar' && <SameOrNot
                           options={match.options ?? [match.tx!]}

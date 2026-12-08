@@ -150,6 +150,7 @@ export function EntrySheet({ close, id, initialKind }: { close: () => void; id?:
       amount,
       source: existing?.source ?? 'manual',
       invoiceId: existing?.invoiceId,
+      bankName: existing?.bankName,
     }
     const done = isIncome ? `${privateMoney(brl(amount), hidden)} somado ao saldo` : `${privateMoney(brl(amount), hidden)} registrado`
     let ok: boolean
@@ -438,6 +439,8 @@ export function TransactionSheet({ close, id }: { close: () => void; id: string 
   if (rec) rows.push(['Repete', `Todo dia ${rec.day}`])
   if (k === 'transfer') rows.push(['Conta no mês?', 'Não: o dinheiro só mudou de lugar'])
   if (k === 'expense' && !t.installment) rows.push(['Origem', t.source === 'fatura' ? 'Importado de arquivo' : rec ? 'Recorrência' : 'Digitado por você'])
+  // Para bater com a fatura ou o extrato
+  if (t.bankName) rows.push(['No banco', t.bankName])
 
   const title =
     k === 'transfer'

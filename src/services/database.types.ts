@@ -609,6 +609,7 @@ export type Database = {
           transfer_account_id: string | null
           already_in_invoice: boolean
           already_in_balance: boolean
+          bank_name: string | null
           removed_card: string | null
           account_id: string | null
           amount: number
@@ -637,6 +638,7 @@ export type Database = {
           transfer_account_id?: string | null
           already_in_invoice?: boolean
           already_in_balance?: boolean
+          bank_name?: string | null
           removed_card?: string | null
           account_id?: string | null
           amount: number
@@ -665,6 +667,7 @@ export type Database = {
           transfer_account_id?: string | null
           already_in_invoice?: boolean
           already_in_balance?: boolean
+          bank_name?: string | null
           removed_card?: string | null
           account_id?: string | null
           amount?: number

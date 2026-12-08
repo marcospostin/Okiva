@@ -113,6 +113,7 @@ export const toTx = (r: Row<'transactions'>): Transaction => ({
   alreadyInInvoice: r.already_in_invoice || undefined,
   // `|| undefined`: antes da migration a coluna ainda não vem
   alreadyInBalance: r.already_in_balance || undefined,
+  bankName: r.bank_name ?? undefined,
   removedCard: r.removed_card ?? undefined,
   externalId: r.external_id ?? undefined,
   linkedInvoiceId: r.linked_invoice_id ?? undefined,
@@ -414,6 +415,7 @@ export const sbInvoicesApi = {
       ...(t.kind === 'transfer' ? { account_id: t.accountId ?? null, transfer_account_id: t.transferAccountId ?? null } : {}),
       in_invoice: t.alreadyInInvoice ?? false,
       in_balance: t.alreadyInBalance ?? false,
+      ...(t.bankName ? { bank_name: t.bankName } : {}),
       // A tela já decidiu a categoria (loja variada fica sem, mesmo com regra)
       skip_rules: true,
     }))

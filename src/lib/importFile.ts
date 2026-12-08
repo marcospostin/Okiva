@@ -321,6 +321,8 @@ export interface FileItem extends InvoiceItem {
   ownTransfer?: boolean
   /** Crédito na fatura que pode ser estorno ou pagamento: a pessoa confere */
   unsureCredit?: boolean
+  /** Nome como está no banco (sem documento e conta), quando o Okiva limpou alguma coisa */
+  bankName?: string
 }
 
 export interface FileReading {
@@ -349,18 +351,28 @@ const SUBSCRIPTION = /netflix|spotify|youtube ?premium|disney|hbo|^max$|prime ?v
 /** CPF ou CNPJ, inteiro ou mascarado pelo banco ("•••.123.456-••"). */
 const DOC = /(?:[\d•*xX]{3}\.[\d•*xX]{3}\.[\d•*xX]{3}-[\d•*xX]{2}|[\d•*xX]{2}\.[\d•*xX]{3}\.[\d•*xX]{3}\/[\d•*xX]{4}-[\d•*xX]{2})/
 const PREFIX = /^(?:compra no d[eé]bito(?: via [^-]*)?|transfer[eê]ncia (?:enviada|recebida)(?: (?:pelo|via|por) pix)?|pix (?:enviado|recebido))\s+-\s+/i
+/** Código da empresa que cobrou pela loja ("IFD*", "PAG*", "MP*"…): não é o nome da loja. Só os conhecidos. */
+const PROCESSOR = /^(?:ifd|pags?|pagseguro|mp|mercadopago|merc ?pago|paypal|ebn|ebanx|dl|dlocal|dlo|infpay|picpay|htm|hotmart|sumup|sq)\s*\*\s*(?=\S)/i
+/** Código numérico solto no fim ("POSTO SHELL 004512"); parcela ("04/10") não entra aqui */
+const TRAILING_CODE = /\s+[#*]?\d{4,}$/
 
 /**
  * Pix e transferência trazem documento, banco e conta da outra pessoa: nada disso é guardado.
- * `about` ainda tem o tipo ("Transferência…"), que ajuda a reconhecer; `name` é só quem ou onde.
+ * `about` é o nome do banco sem esses dados (tem o tipo, "Transferência…", que ajuda a reconhecer e
+ * a pessoa vê como "No banco"); `name` é só quem ou onde, sem o código de quem cobrou.
  */
 export function cleanName(raw: string): { name: string; about: string } {
   const doc = raw.match(DOC)
-  const about = clean((doc ? raw.slice(0, doc.index) : raw).replace(/[\s(–-]+$/, ''))
-  // Pessoa jurídica individual: o banco põe o começo do CNPJ antes do nome
-  const name = clean(about.replace(PREFIX, '').replace(/^\d{2}\.\d{3}\.\d{3}\s+(?=\S)/, ''))
+  // Pessoa jurídica individual: o banco põe o começo do CNPJ antes do nome (também fica de fora)
+  const about = clean((doc ? raw.slice(0, doc.index) : raw).replace(/[\s(–-]+$/, '').replace(/(^|-\s+)\d{2}\.\d{3}\.\d{3}\s+(?=\S)/, '$1'))
+  let name = clean(about.replace(PREFIX, '').replace(PROCESSOR, ''))
+  const cut = name.replace(TRAILING_CODE, '')
+  if ((cut.match(/[a-zà-ú]/gi) ?? []).length >= 3) name = cut
   return { name: name || 'Sem descrição', about }
 }
+
+/** Nome como o banco escreveu, só quando é diferente do que aparece (para conferir com a fatura ou o extrato) */
+const bankNameOf = (about: string, shown: string) => (normalizeLabel(about) !== normalizeLabel(shown) ? about.slice(0, 200) : undefined)
 
 /** Parcela cuja data no arquivo é a da compra: usa o mês em que a parcela caiu. */
 function installmentDate(date: string, number: number, newest: string): string {
@@ -399,11 +411,11 @@ export function toFileItems(file: ParsedFile, target: ImportTarget, today: strin
     if (target === 'card') {
       if (Math.sign(l.amount) !== buySign) {
         if (CARD_PAYMENT.test(name) && !REFUND.test(name)) payments.push({ name, amount, date })
-        else items.push({ name, category: null, amount, date, fileDate: l.date, subscription: false, externalId, kind: 'refund', unsureCredit: !REFUND.test(name) || undefined })
+        else items.push({ name, category: null, amount, date, fileDate: l.date, subscription: false, externalId, kind: 'refund', unsureCredit: !REFUND.test(name) || undefined, bankName: bankNameOf(cleaned.about, name) })
         continue
       }
       const read = l.installment ? { name, installment: l.installment } : detectInstallment(name)
-      const item: FileItem = { name: read?.name ?? name, category: null, amount, date, fileDate: l.date, subscription: SUBSCRIPTION.test(name), externalId, kind: 'expense' }
+      const item: FileItem = { name: read?.name ?? name, category: null, amount, date, fileDate: l.date, subscription: SUBSCRIPTION.test(name), externalId, kind: 'expense', bankName: bankNameOf(cleaned.about, read?.name ?? name) }
       if (read) {
         item.installment = read.installment
         item.date = installmentDate(date, read.installment.number, end)
@@ -424,6 +436,7 @@ export function toFileItems(file: ParsedFile, target: ImportTarget, today: strin
       externalId,
       kind,
       ownTransfer: (kind !== 'invoice_payment' && !YIELD.test(full) && OWN.test(full)) || undefined,
+      bankName: bankNameOf(cleaned.about, name),
     })
   }
   if (items.length === 0) throw new ImportFileError('Esse arquivo só tem pagamentos da fatura, sem compras para lançar.')
@@ -470,7 +483,7 @@ export function sampleOfx(target: ImportTarget, now: Date, balance?: number): Fi
   const data: [string, number, number][] =
     target === 'account'
       ? [['SALARIO ACME LTDA', 6500, 5], ['PIX RECEBIDO MARIA S', 120, 3], ['RENDIMENTO DA CONTA', 12.34, 1], ['SUPERMERCADO BOA COMPRA', -342.18, 2], ['ENEL ENERGIA', -128.07, 4], ['UBER TRIP', -23.9, 6], ['MERCADO LIVRE', -89.9, 6], ['CAFE CENTRAL', -8, 7], ['CAFE CENTRAL', -8, 7], ['PAGAMENTO DE FATURA CARTAO', -752.58, 9], ['APLICACAO CAIXINHA', -200, 8]]
-      : [['NETFLIX.COM', -55.9, 12], ['SPOTIFY', -23.9, 11], ['UBER TRIP', -31.5, 3], ['IFOOD', -64.8, 2], ['AMAZON MARKETPLACE', -219.9, 8], ['MERCADOLIVRE', -1799, 6], ['AMAZON PRIME', -19.9, 10], ['DROGARIA SAO PAULO', -56.4, 7], ['SUPERMERCADO BOA COMPRA', -287.35, 4], ['GELADEIRA PARC 04/10', -210, 9], ['PAGAMENTO RECEBIDO', 900, 14], ['ESTORNO LOJA TESTE', 45, 5]]
+      : [['NETFLIX.COM', -55.9, 12], ['SPOTIFY', -23.9, 11], ['UBER TRIP', -31.5, 3], ['IFD*IFOOD CLUB', -64.8, 2], ['AMAZON MARKETPLACE', -219.9, 8], ['MERCADOLIVRE', -1799, 6], ['AMAZON PRIME', -19.9, 10], ['DROGARIA SAO PAULO', -56.4, 7], ['SUPERMERCADO BOA COMPRA', -287.35, 4], ['GELADEIRA PARC 04/10', -210, 9], ['PAGAMENTO RECEBIDO', 900, 14], ['ESTORNO LOJA TESTE', 45, 5]]
   const body = data.map(([n, v, ago], i) => `<STMTTRN>\n<TRNTYPE>${v < 0 ? 'DEBIT' : 'CREDIT'}\n<DTPOSTED>${day(ago)}120000[-3:BRT]\n<TRNAMT>${v.toFixed(2)}\n<FITID>EX${target}${i}\n<MEMO>${n}\n</STMTTRN>`).join('\n')
   const tag = target === 'card' ? 'CREDITCARDMSGSRSV1' : 'BANKMSGSRSV1'
   // Fatura: o banco informa o total das compras (negativo). Conta: o saldo que a tela mandar.
