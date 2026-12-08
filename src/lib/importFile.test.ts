@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Transaction } from '../types'
 import { cleanName, dateOrder, decodeText, parseAmount, parseCsv, parseDate, parseOfx, readCsvTable, sampleOfx, toFileItems } from './importFile'
-import { categoryGuesser, matchItems } from './importMatch'
+import { categoryGuesser, isOwnName, matchItems } from './importMatch'
 
 const T = '2026-12-03'
 const ofx = (tag: string, rows: string) => `OFXHEADER:100\n<OFX><${tag}><BANKTRANLIST>${rows}</BANKTRANLIST></${tag}></OFX>`
@@ -141,6 +141,20 @@ describe('repetidos', () => {
     expect(matchItems(luz, [mine('Luz', 118.9)], { accountId: 'a' })[0].status).toBe('new')
     expect(matchItems(luz, [mine('Enel', 400)], { accountId: 'a' })[0].status).toBe('new')
     expect(matchItems(luz, [mine('Pagamento Pix', 118.9)], { accountId: 'a' })[0].status).toBe('new')
+  })
+  it('transferência que já está no Okiva (da outra conta) é reconhecida, no sentido certo', () => {
+    const out = toFileItems(parseOfx(ofx('BANKMSGSRSV1', row('20261203', '-200', 'z', 'APLICACAO CAIXINHA')), T), 'account', T).items
+    const tr = (patch: Partial<Transaction>) => asTx({ name: 'Caixinha', amount: 200, date: '2026-12-02', kind: 'transfer' }, { accountId: 'a', transferAccountId: 'b', externalId: 'outro', ...patch })
+    expect(matchItems(out, [tr({})], { accountId: 'a' })[0].status).toBe('imported')
+    expect(matchItems(out, [tr({ accountId: 'b', transferAccountId: 'a' })], { accountId: 'a' })[0].status).toBe('new')
+    expect(matchItems(out, [tr({ date: '2026-11-20' })], { accountId: 'a' })[0].status).toBe('new')
+  })
+  it('Pix com o próprio nome', () => {
+    expect(isOwnName('Fulano de Tal Souza', 'Fulano Souza')).toBe(true)
+    expect(isOwnName('FULANO SOUZA', 'Fulano de Tal Souza')).toBe(true)
+    expect(isOwnName('Fulano Pereira', 'Fulano Souza')).toBe(false)
+    expect(isOwnName('Fulano Souza', 'Fulano')).toBe(false)
+    expect(isOwnName('Fulanos Souzas', 'Fulano Souza')).toBe(false)
   })
   it('CSV e OFX do mesmo período não duplicam, nem FITID repetido some', () => {
     const c = csv('Data;Descrição;Valor\n01/12/2026;Café;-8,00\n01/12/2026;Café;-8,00', 'account').items

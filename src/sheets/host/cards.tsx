@@ -169,7 +169,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
   const linkedTxs = state.transactions.filter((t) => t.linkedInvoiceId === inv.id)
   const card = inv.cardId ? state.cards.find((c) => c.id === inv.cardId) : undefined
   const statement = !!inv.accountId
-  const signedAmount = (t: (typeof txs)[number]) => (kindOf(t) === 'income' ? t.amount : -t.amount)
+  const signedAmount = (t: (typeof txs)[number]) => (kindOf(t) === 'income' || (kindOf(t) === 'transfer' && t.transferAccountId === inv.accountId) ? t.amount : -t.amount)
   const sum = statement ? txs.reduce((s, t) => s + signedAmount(t), 0) : txs.reduce((s, t) => s + t.amount, 0)
   const shown = all ? txs : txs.slice(0, 5)
   const restores = card && inv.previousInvoice !== null
@@ -200,7 +200,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate font-sat text-[15px] font-medium text-white">{t.name}</span>
                     <span className="font-sat text-[12px] text-esk-subtle">
-                      {isRefund(t) ? 'Estorno' : kindOf(t) === 'income' ? incomeLabel(t.category) : kindOf(t) === 'invoice_payment' ? 'Pagamento de fatura' : categoryMeta(state, t.category).label} · {longDate(t.date)}
+                      {isRefund(t) ? 'Estorno' : kindOf(t) === 'transfer' ? 'Entre suas contas' : kindOf(t) === 'income' ? incomeLabel(t.category) : kindOf(t) === 'invoice_payment' ? 'Pagamento de fatura' : categoryMeta(state, t.category).label} · {longDate(t.date)}
                     </span>
                   </span>
                   {kindOf(t) === 'income' || isRefund(t) ? (

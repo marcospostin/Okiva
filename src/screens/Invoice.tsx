@@ -7,7 +7,7 @@ import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListR
 import { today } from '../data/mock'
 import { brl, brlShort, longDate, privateMoney, relativeDay, uid } from '../lib/format'
 import { decodeText, ImportFileError, parseCsv, parseOfx, readCsvTable, rememberedMapping, rememberMapping, sampleOfx, toFileItems, type CsvMapping, type CsvTable, type FileItem, type FileReading, type ParsedFile } from '../lib/importFile'
-import { categoryGuesser, matchItems, type CategoryGuess, type Match } from '../lib/importMatch'
+import { categoryGuesser, isOwnName, matchItems, type CategoryGuess, type Match } from '../lib/importMatch'
 import { INCOME_SOURCES, isIncomeSource } from '../lib/ledger'
 import { invoiceFileKind, readInvoice, withInstallments, type InvoiceFileKind, type InvoiceItem, type InvoiceResult } from '../services/ai'
 import { DemoNotice } from '../components/DemoNotice'
@@ -41,6 +41,8 @@ const MAX_MB = 20
 const FILE_ACCEPT = USE_AI_MOCK ? '.ofx,.qfx,.csv,application/x-ofx,text/csv' : '.ofx,.qfx,.csv,.pdf,application/x-ofx,text/csv,application/pdf'
 const KIND_LABEL: Record<InvoiceFileKind, string> = { ofx: 'OFX', csv: 'CSV', pdf: 'PDF', photo: 'Foto' }
 const kindOfItem = (it: InvoiceItem) => it.kind ?? 'expense'
+/** Opção da lista de categorias que transforma o lançamento em transferência entre contas */
+const TRANSFER = '__transfer'
 
 export default function Invoice() {
   const { state, dispatch } = useStore()
@@ -65,6 +67,14 @@ export default function Invoice() {
   const [links, setLinks] = useState<Record<number, string>>({})
   /** Parecido com mais de uma opção: qual a pessoa está olhando */
   const [picks, setPicks] = useState<Record<number, string>>({})
+  /** "Entre minhas contas": item do extrato → a outra conta ('' = ainda não escolheu) */
+  const [transfers, setTransfers] = useState<Record<number, string>>({})
+  const otherAccounts = state.accounts.filter((a) => a.id !== accountId)
+  /** Caixinha da própria conta, quando só há uma: a sugestão óbvia */
+  const subOf = () => {
+    const subs = state.accounts.filter((a) => a.parentId === accountId)
+    return subs.length === 1 ? subs[0].id : ''
+  }
   const hidden = state.hideBalance
   const card = state.cards.find((c) => c.id === cardId) ?? null
   /** Último dia em que a pessoa informou a fatura: cadastro do cartão, conferência ou importação antiga (que trocava o total) */
@@ -118,7 +128,9 @@ export default function Invoice() {
   }
 
   /** Compara com o que já está no Okiva e abre a revisão */
-  function show(r: Omit<Found, 'matches' | 'guesses'>) {
+  function show(r0: Omit<Found, 'matches' | 'guesses'>) {
+    // Pix com o nome da própria pessoa também é dinheiro entre as contas dela
+    const r = r0.statement ? { ...r0, items: r0.items.map((it) => (isOwnName(it.name, state.user?.name) ? { ...it, ownTransfer: true } : it)) } : r0
     const matches = matchItems(r.items, state.transactions, { cardId: cardId || undefined, accountId: accountId || undefined })
     const guess = categoryGuesser(state)
     setSelected(new Set(r.items.flatMap((it, i) => (matches[i].status === 'new' && !it.ownTransfer && !it.unsureCredit ? [i] : []))))
@@ -128,6 +140,7 @@ export default function Invoice() {
     setPayCards({})
     setLinks({})
     setPicks({})
+    setTransfers(r.statement ? Object.fromEntries(r.items.flatMap((it, i) => (it.ownTransfer && matches[i].status === 'new' ? [[i, subOf()]] : []))) : {})
     setExpanded(new Set())
     setPhase({ name: 'found', result: { ...r, matches, guesses: r.items.map((it) => guess(it.name)) } })
   }
@@ -216,6 +229,11 @@ export default function Invoice() {
     const chosen = result.items.map((it, i) => ({ it, i })).filter(({ i }) => selected.has(i))
     const items: TransactionInput[] = chosen.map(({ it, i }) => {
       const k = kindOfItem(it)
+      if (i in transfers) {
+        // Entre as contas da pessoa: sai desta (gasto no extrato) ou entra nesta (entrada no extrato)
+        const out = k !== 'income'
+        return { kind: 'transfer', name: it.name, category: null, amount: it.amount, date: it.date, method: { type: 'pix' }, accountId: out ? accountId : transfers[i], transferAccountId: out ? transfers[i] : accountId, source: 'fatura', externalId: idOf(i) }
+      }
       const payCard = k === 'invoice_payment' ? payCardOf(i, it) : ''
       // Sem cartão cadastrado, o pagamento de fatura entra como gasto comum ("outros")
       if (k === 'invoice_payment' && payCard)
@@ -225,7 +243,7 @@ export default function Invoice() {
       return { kind: 'expense', name: it.name, category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
     })
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
-    const outflow = Math.round(items.filter((t) => t.kind !== 'income').reduce((s, t) => s + t.amount, 0) * 100) / 100
+    const outflow = Math.round(items.filter((t) => t.kind !== 'income' && !(t.kind === 'transfer' && t.transferAccountId === accountId)).reduce((s, t) => s + t.amount, 0) * 100) / 100
     const ok = await run(
       'confirm',
       () => invoicesApi.import({ cardId: null, accountId, total: outflow, fileName: result.fileName, items, links: linkList() }, null, todayISO(), state.cards),
@@ -256,6 +274,12 @@ export default function Invoice() {
       return tx ? [{ tx, externalId: found!.items[i].externalId, amount: bankAmountOf(i) }] : []
     })
   const linkedLabel = (first: boolean) => (linkedIdx.length ? `${first ? '' : ' · '}${linkedIdx.length} ${linkedIdx.length === 1 ? 'lançamento seu ligado' : 'lançamentos seus ligados'} ao banco` : '')
+  /** Categoria escolhida na lista; "Entre minhas contas" vira transferência */
+  function pickCategory(i: number, value: string | null) {
+    if (value === TRANSFER) return setTransfers((t) => ({ ...t, [i]: t[i] ?? (found?.items[i].ownTransfer ? subOf() : '') }))
+    setTransfers((t) => Object.fromEntries(Object.entries(t).filter(([k]) => Number(k) !== i)))
+    setCats((c) => ({ ...c, [i]: value as CategoryId | null }))
+  }
   function link(i: number, on: boolean) {
     const tx = candidateOf(i)
     if (!tx) return
@@ -292,7 +316,9 @@ export default function Invoice() {
     return g
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [found])
-  const pendingItems = found ? found.items.filter((_, i) => selected.has(i) && categoryOf(i) === null).length : 0
+  const pendingItems = found ? found.items.filter((_, i) => selected.has(i) && categoryOf(i) === null && !(i in transfers)).length : 0
+  /** Transferências marcadas sem a outra conta escolhida: não dá para confirmar */
+  const transfersMissing = [...selected].filter((i) => transfers[i] === '').length
   const progress = phase.name === 'reading' ? phase.progress : found ? 100 : 0
   const fileName = phase.name === 'reading' || phase.name === 'columns' ? phase.file.name : found?.fileName
   const kind = KIND_LABEL[(phase.name === 'reading' || phase.name === 'columns' ? invoiceFileKind(phase.file) : found?.kind) ?? 'pdf']
@@ -576,8 +602,12 @@ export default function Invoice() {
                         ? on ? 'Já está no Okiva: marcado, vai entrar de novo.' : null
                         : match.status === 'similar'
                           ? null
+                          : idx in transfers
+                            ? transfers[idx] === ''
+                              ? 'Escolha a outra conta. Não conta como gasto nem receita: o dinheiro só muda de conta.'
+                              : 'Não conta como gasto nem receita: o dinheiro só muda de conta.'
                           : it.ownTransfer
-                            ? 'Parece dinheiro entre suas contas, que não é gasto nem receita. Prefira lançar como transferência.'
+                            ? 'Parece dinheiro entre suas contas, que não é gasto nem receita. Se for, escolha “Entre minhas contas”.'
                             : it.unsureCredit
                               ? 'Crédito na fatura: marque só se for estorno. Pagamento entra pelo extrato ou em “Pagar fatura”.'
                             : k === 'expense' && found.guesses[idx].certainty === 'mixed' && category === null
@@ -642,8 +672,8 @@ export default function Invoice() {
                           ) : k === 'income' ? (
                             <select
                               aria-label={`Tipo de entrada de ${it.name}`}
-                              value={category ?? 'receita_outros'}
-                              onChange={(e) => setCats((c) => ({ ...c, [idx]: e.target.value as CategoryId }))}
+                              value={idx in transfers ? TRANSFER : (category ?? 'receita_outros')}
+                              onChange={(e) => pickCategory(idx, e.target.value || null)}
                               className="cursor-pointer rounded-[10px] bg-transparent py-1 font-sat text-[12px] text-esk-subtle outline-none hover:text-white focus:text-white"
                             >
                               {INCOME_SOURCES.map((src) => (
@@ -651,15 +681,16 @@ export default function Invoice() {
                                   {src.label}
                                 </option>
                               ))}
+                              {statement && otherAccounts.length > 0 && <option value={TRANSFER} className="bg-esk-elevated text-white">↔ Entre minhas contas</option>}
                             </select>
                           ) : (
                           <select
                             aria-label={`Categoria de ${it.name}`}
-                            value={category ?? ''}
-                            onChange={(e) => setCats((c) => ({ ...c, [idx]: (e.target.value || null) as CategoryId | null }))}
+                            value={idx in transfers ? TRANSFER : (category ?? '')}
+                            onChange={(e) => pickCategory(idx, e.target.value || null)}
                             className={cx(
                               'cursor-pointer rounded-[10px] bg-transparent py-1 font-sat text-[12px] outline-none hover:text-white focus:text-white',
-                              category === null ? 'text-esk-lilac' : 'text-esk-subtle',
+                              category === null && !(idx in transfers) ? 'text-esk-lilac' : 'text-esk-subtle',
                             )}
                           >
                             <option value="" className="bg-esk-elevated text-white">
@@ -670,7 +701,25 @@ export default function Invoice() {
                                 {categoryMeta(state, c).label}
                               </option>
                             ))}
+                            {statement && otherAccounts.length > 0 && <option value={TRANSFER} className="bg-esk-elevated text-white">↔ Entre minhas contas</option>}
                           </select>
+                          )}
+                          {idx in transfers && !(idx in links) && match.status !== 'imported' && (
+                            <select
+                              aria-label={`Outra conta de ${it.name}`}
+                              value={transfers[idx]}
+                              onChange={(e) => setTransfers((t) => ({ ...t, [idx]: e.target.value }))}
+                              className={cx('cursor-pointer rounded-[10px] bg-transparent py-1 font-sat text-[12px] outline-none hover:text-white focus:text-white', transfers[idx] ? 'text-esk-subtle' : 'text-esk-lilac')}
+                            >
+                              <option value="" className="bg-esk-elevated text-white">
+                                {k === 'income' ? 'Veio de qual conta?' : 'Foi para qual conta?'}
+                              </option>
+                              {otherAccounts.map((a) => (
+                                <option key={a.id} value={a.id} className="bg-esk-elevated text-white">
+                                  {k === 'income' ? 'De' : 'Para'} {accountLabel(state, a.id)}
+                                </option>
+                              ))}
+                            </select>
                           )}
                           {idx in cats && <span className="font-sat text-[12px] text-esk-lime-soft">ajustado</span>}
                           {!(idx in cats) && on && k === 'expense' && category !== null && found.guesses[idx].certainty === 'suggestion' && <span className="font-sat text-[12px] text-esk-lilac">· sugestão</span>}
@@ -725,6 +774,11 @@ export default function Invoice() {
                   )
                 })}
 
+                {transfersMissing > 0 && (
+                  <Note tone="lilac">
+                    Escolha a outra conta {transfersMissing === 1 ? 'da transferência marcada' : `das ${transfersMissing} transferências marcadas`} para confirmar.
+                  </Note>
+                )}
                 {pendingItems > 0 && (
                   <Note tone="lilac">
                     {pendingItems === 1 ? '1 gasto marcado está' : `${pendingItems} gastos marcados estão`} sem categoria. Você pode importar assim e classificar depois na Home.
@@ -764,7 +818,7 @@ export default function Invoice() {
                   </Note>
                 )}
                 {found.items.length > 0 && groups.have.length === found.items.length && <Note>Tudo deste arquivo já está no Okiva. Não há nada novo para importar.</Note>}
-                <PrimaryButton disabled={(selected.size === 0 && linkedIdx.length === 0) || (beforeBase.length > 0 && counted === null)} onClick={confirm} loading={pending === 'confirm'} loadingText="Salvando lançamentos…">
+                <PrimaryButton disabled={(selected.size === 0 && linkedIdx.length === 0) || (beforeBase.length > 0 && counted === null) || transfersMissing > 0} onClick={confirm} loading={pending === 'confirm'} loadingText="Salvando lançamentos…">
                   {selected.size === 0 ? (
                     `Ligar ${linkedIdx.length} ${linkedIdx.length === 1 ? 'lançamento' : 'lançamentos'}`
                   ) : (

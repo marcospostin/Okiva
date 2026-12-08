@@ -406,6 +406,8 @@ export const sbInvoicesApi = {
       method_type: t.method.type,
       card_id: t.method.type === 'card' ? t.method.cardId : null,
       external_id: t.externalId ?? null,
+      // Transferência: uma das contas é a do extrato (o banco confere)
+      ...(t.kind === 'transfer' ? { account_id: t.accountId ?? null, transfer_account_id: t.transferAccountId ?? null } : {}),
       in_invoice: t.alreadyInInvoice ?? false,
       // A tela já decidiu a categoria (loja variada fica sem, mesmo com regra)
       skip_rules: true,

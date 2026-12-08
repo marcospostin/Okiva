@@ -28,6 +28,14 @@ const words = (s: string) =>
   normalizeLabel(s)
     .split(/[^a-z0-9]+/)
     .filter((w) => w.length >= 3 && !FILLER.has(w) && !/^\d+$/.test(w))
+/** Pix com o nome da própria pessoa (primeiro e último nome): dinheiro entre as contas dela. */
+export function isOwnName(name: string, userName: string | undefined): boolean {
+  const me = normalizeLabel(userName ?? '').split(/[^a-z]+/).filter((w) => w.length >= 3)
+  if (me.length < 2) return false
+  const has = (w: string) => new RegExp(`(^|[^a-z])${w}($|[^a-z])`).test(normalizeLabel(name))
+  return has(me[0]) && has(me[me.length - 1])
+}
+
 /** "ENEL ENERGIA SP" e "Enel" são o mesmo nome; "Luz" e "ENEL" não (aí só vale o valor). */
 export function sameName(a: string, b: string): boolean {
   const wb = words(b)
@@ -84,6 +92,9 @@ export function matchItems(items: FileItem[], transactions: Transaction[], dest:
       (normalizeLabel(it.name) === normalizeLabel(t.name) || dayDiff(it.date, t.date) <= 40),
     true,
   )
+  // Transferência entre as contas da pessoa que já está no Okiva (do extrato da outra conta ou de
+  // "Mover dinheiro"): cada banco tem a sua data e o seu código, então vale valor, sentido e data perto
+  pass('imported', (it, t) => kindOf(t) === 'transfer' && sameDirection(it, t) && sameAmount(it, t) && dayDiff(it.fileDate, t.date) <= SIMILAR_DAYS, true)
   // Arquivo em outro formato, ou código que o banco mudou: mesmo dia, valor e sentido
   pass('imported', (it, t) => t.source === 'fatura' && !t.installment && !it.installment && sameDirection(it, t) && sameAmount(it, t) && t.date === it.date)
   // Lançado à mão (ou recorrente) com o mesmo valor, perto da data: a pessoa diz se é o mesmo
