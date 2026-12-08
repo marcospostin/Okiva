@@ -616,6 +616,8 @@ export type Database = {
           created_at: string
           date: string
           external_id: string | null
+          linked_invoice_id: string | null
+          linked_prev_amount: number | null
           id: string
           installment_group: string | null
           installment_number: number | null
@@ -641,6 +643,8 @@ export type Database = {
           created_at?: string
           date?: string
           external_id?: string | null
+          linked_invoice_id?: string | null
+          linked_prev_amount?: number | null
           id?: string
           installment_group?: string | null
           installment_number?: number | null
@@ -666,6 +670,8 @@ export type Database = {
           created_at?: string
           date?: string
           external_id?: string | null
+          linked_invoice_id?: string | null
+          linked_prev_amount?: number | null
           id?: string
           installment_group?: string | null
           installment_number?: number | null
@@ -753,6 +759,7 @@ export type Database = {
           p_ongoing?: Json
           p_total: number
           p_sum?: boolean
+          p_links?: Json
         }
         Returns: Json
       }

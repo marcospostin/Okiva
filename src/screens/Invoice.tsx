@@ -1,7 +1,7 @@
 import { ArrowDownLeft, Camera, Check, CreditCard, Landmark, Lightbulb } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { categoryIds, categoryMeta, hasCategory } from '../data/categories'
-import type { CategoryId } from '../types'
+import type { CategoryId, Transaction } from '../types'
 import { Asset, CategoryRowIcon } from '../components/icons'
 import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListRow, Page, PrimaryButton, ProgressBar, RoundButton, ScreenHeader, SectionHeader } from '../components/ui'
 import { today } from '../data/mock'
@@ -61,6 +61,10 @@ export default function Invoice() {
   const accountId = dest.startsWith('account:') ? dest.slice(8) : ''
   /** Pagamento de fatura lido no extrato: de qual cartão (índice do item → id do cartão) */
   const [payCards, setPayCards] = useState<Record<number, string>>({})
+  /** "É o mesmo": item do arquivo → lançamento da pessoa que ele confirma */
+  const [links, setLinks] = useState<Record<number, string>>({})
+  /** Parecido com mais de uma opção: qual a pessoa está olhando */
+  const [picks, setPicks] = useState<Record<number, string>>({})
   const hidden = state.hideBalance
   const card = state.cards.find((c) => c.id === cardId) ?? null
   /** Último dia em que a pessoa informou a fatura: cadastro do cartão, conferência ou importação antiga (que trocava o total) */
@@ -122,6 +126,8 @@ export default function Invoice() {
     setCounted(card && (card.openingInvoice > 0 || base > (card.startedOn ?? '')) ? true : null)
     setCats({})
     setPayCards({})
+    setLinks({})
+    setPicks({})
     setExpanded(new Set())
     setPhase({ name: 'found', result: { ...r, matches, guesses: r.items.map((it) => guess(it.name)) } })
   }
@@ -149,6 +155,7 @@ export default function Invoice() {
     if (phase.name !== 'found') return
     const result = phase.result
     if (result.statement && accountId) return confirmStatement(result)
+    if (card === null && linkedIdx.length > 0 && selected.size === 0) return
     const items = result.items
       .map((it, i) => ({ ...it, category: categoryOf(i), externalId: idOf(i) }))
       .filter((_, i) => selected.has(i))
@@ -178,6 +185,7 @@ export default function Invoice() {
               source: 'fatura',
               externalId: it.externalId,
             })),
+            links: linkList(),
             ongoing: parceladas.map((it) => ({
               name: it.name,
               category: it.category,
@@ -192,11 +200,11 @@ export default function Invoice() {
           todayISO(),
           state.cards,
         ),
-      (r) => dispatch({ type: 'importInvoice', txs: r.transactions, card: r.card, invoice: r.invoice, cards: r.cards }),
+      (r) => dispatch({ type: 'importInvoice', txs: r.transactions, card: r.card, invoice: r.invoice, cards: r.cards, linked: r.linked }),
       () => {
         const n = comuns.length + parceladas.length
         const extra = parceladas.reduce((s, it) => s + (it.installment!.total - it.installment!.number), 0)
-        return `${n} ${n === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}${extra ? ` · ${extra} parcelas futuras` : ''}${toSort ? ` · ${toSort} para classificar` : ''}`
+        return `${n ? `${n} ${n === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}` : ''}${linkedLabel(!n)}${extra ? ` · ${extra} parcelas futuras` : ''}${toSort ? ` · ${toSort} para classificar` : ''}`
       },
       'Não deu para salvar os lançamentos. Tente de novo.',
     )
@@ -220,15 +228,47 @@ export default function Invoice() {
     const outflow = Math.round(items.filter((t) => t.kind !== 'income').reduce((s, t) => s + t.amount, 0) * 100) / 100
     const ok = await run(
       'confirm',
-      () => invoicesApi.import({ cardId: null, accountId, total: outflow, fileName: result.fileName, items }, null, todayISO(), state.cards),
-      (r) => dispatch({ type: 'importInvoice', txs: r.transactions, card: r.card, invoice: r.invoice, cards: r.cards }),
-      () => `${items.length} ${items.length === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}${toSort ? ` · ${toSort} para classificar` : ''}`,
+      () => invoicesApi.import({ cardId: null, accountId, total: outflow, fileName: result.fileName, items, links: linkList() }, null, todayISO(), state.cards),
+      (r) => dispatch({ type: 'importInvoice', txs: r.transactions, card: r.card, invoice: r.invoice, cards: r.cards, linked: r.linked }),
+      () => `${items.length ? `${items.length} ${items.length === 1 ? 'lançamento adicionado' : 'lançamentos adicionados'}` : ''}${linkedLabel(!items.length)}${toSort ? ` · ${toSort} para classificar` : ''}`,
       'Não deu para salvar os lançamentos. Tente de novo.',
     )
     if (ok) navigate('home')
   }
 
   const found = phase.name === 'found' ? phase.result : null
+  /** Opção do parecido que a pessoa está vendo (a ligada, a escolhida ou a mais perto) */
+  const candidateOf = (i: number) => {
+    const m = found?.matches[i]
+    const id = links[i] ?? picks[i]
+    return m?.options?.find((t) => t.id === id) ?? m?.tx
+  }
+  /** Valor do banco diferente do lançado: ao ligar, fica o do banco */
+  const bankAmountOf = (i: number) => {
+    const it = found!.items[i]
+    const tx = candidateOf(i)
+    return tx && Math.round(Math.abs(tx.amount) * 100) !== Math.round(it.amount * 100) ? it.amount : undefined
+  }
+  const linkedIdx = Object.keys(links).map(Number)
+  const linkList = () =>
+    linkedIdx.flatMap((i) => {
+      const tx = candidateOf(i)
+      return tx ? [{ tx, externalId: found!.items[i].externalId, amount: bankAmountOf(i) }] : []
+    })
+  const linkedLabel = (first: boolean) => (linkedIdx.length ? `${first ? '' : ' · '}${linkedIdx.length} ${linkedIdx.length === 1 ? 'lançamento seu ligado' : 'lançamentos seus ligados'} ao banco` : '')
+  function link(i: number, on: boolean) {
+    const tx = candidateOf(i)
+    if (!tx) return
+    setLinks((prev) => {
+      // Cada lançamento seu liga a um só do banco
+      const next = Object.fromEntries(Object.entries(prev).filter(([k, v]) => v !== tx.id && Number(k) !== i))
+      return on ? { ...next, [i]: tx.id } : next
+    })
+    const next = new Set(selected)
+    if (on) next.delete(i)
+    else next.add(i)
+    setSelected(next)
+  }
   /** Marcado mesmo já estando no Okiva: a pessoa quer de novo, então entra com outro código */
   const idOf = (i: number) => (found?.matches[i].status === 'imported' ? `${found.items[i].externalId}:${uid()}` : found?.items[i].externalId)
   /** Categoria que veio da leitura, da regra ou do histórico. Loja variada fica sem. */
@@ -264,7 +304,9 @@ export default function Invoice() {
   // "0 - x" evita o -0, que apareceria como "-R$ 0,00".
   const selectedTotal = statement ? selectedNet : 0 - selectedNet
   const beforeBase = card ? selectedItems.filter(isBefore) : []
-  const delta = -selectedItems.filter((it) => !(counted === true && isBefore(it))).reduce((s, it) => s + signed(it), 0)
+  // Ligar com o valor do banco num gasto do cartão muda a fatura pela diferença
+  const linkDelta = card ? linkedIdx.reduce((s, i) => { const tx = candidateOf(i); const v = bankAmountOf(i); return tx && v !== undefined && !tx.alreadyInInvoice ? s + v - Math.abs(tx.amount) : s }, 0) : 0
+  const delta = linkDelta - selectedItems.filter((it) => !(counted === true && isBefore(it))).reduce((s, it) => s + signed(it), 0)
   const incomes = found ? found.items.filter((it) => kindOfItem(it) === 'income').length : 0
   const net = found ? found.items.reduce((s, it) => s + signed(it), 0) : 0
   const reads = destType === 'account' ? 'extrato' : 'fatura'
@@ -533,7 +575,7 @@ export default function Invoice() {
                       match.status === 'imported'
                         ? on ? 'Já está no Okiva: marcado, vai entrar de novo.' : null
                         : match.status === 'similar'
-                          ? `Parece o que já está no Okiva: ${match.tx!.name}, ${longDate(match.tx!.date)}. Marque só se for outro.`
+                          ? null
                           : it.ownTransfer
                             ? 'Parece dinheiro entre suas contas, que não é gasto nem receita. Prefira lançar como transferência.'
                             : it.unsureCredit
@@ -552,6 +594,7 @@ export default function Invoice() {
                             if (on) next.delete(idx)
                             else next.add(idx)
                             setSelected(next)
+                            if (!on && idx in links) setLinks((l) => Object.fromEntries(Object.entries(l).filter(([k]) => Number(k) !== idx)))
                           }}
                           className="flex w-full items-center gap-3 text-left"
                         >
@@ -575,6 +618,8 @@ export default function Invoice() {
                         <div className="flex flex-wrap items-center gap-x-2 pt-1 pl-[70px]">
                           {match.status === 'imported' && !on ? (
                             <span className="py-1 font-sat text-[12px] text-esk-subtle">Já está no Okiva</span>
+                          ) : idx in links ? (
+                            <span className="py-1 font-sat text-[12px] text-esk-lime-soft">Fica o seu lançamento</span>
                           ) : k === 'invoice_payment' ? (
                             state.cards.length > 0 ? (
                               <select
@@ -639,6 +684,20 @@ export default function Invoice() {
                           )}
                         </div>
                         {why && <p className="pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-lilac">{why}</p>}
+                        {match.status === 'similar' && <SameOrNot
+                          options={match.options ?? [match.tx!]}
+                          current={candidateOf(idx)!}
+                          linked={idx in links}
+                          added={on}
+                          bankAmount={bankAmountOf(idx)}
+                          hidden={hidden}
+                          onPick={(id) => {
+                            setPicks((p) => ({ ...p, [idx]: id }))
+                            if (idx in links) setLinks((l) => ({ ...Object.fromEntries(Object.entries(l).filter(([, v]) => v !== id)), [idx]: id }))
+                          }}
+                          onSame={() => link(idx, true)}
+                          onDifferent={() => link(idx, false)}
+                        />}
                         {k === 'expense' && category === null && found.guesses[idx].options.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-2 pl-[70px]">
                             {found.guesses[idx].options.map((c) => (
@@ -694,21 +753,89 @@ export default function Invoice() {
                     </p>
                   </div>
                 )}
-                {card && selected.size > 0 && (
+                {linkedIdx.length > 0 && (
+                  <Note>
+                    {linkedIdx.length === 1 ? '1 lançamento seu será ligado' : `${linkedIdx.length} lançamentos seus serão ligados`} ao do banco: {linkedIdx.length === 1 ? 'fica' : 'ficam'} com o seu nome e categoria e não {linkedIdx.length === 1 ? 'entra' : 'entram'} de novo.
+                  </Note>
+                )}
+                {card && (selected.size > 0 || linkDelta !== 0) && (
                   <Note>
                     Fatura do cartão no Okiva: {privateMoney(brl(card.invoice), hidden)} → <span className="text-white">{privateMoney(brl(card.invoice + delta), hidden)}</span>. Compras somam e estornos diminuem. O total das compras deste arquivo, menos estornos, é {privateMoney(brl(found.total), hidden)}.
                   </Note>
                 )}
                 {found.items.length > 0 && groups.have.length === found.items.length && <Note>Tudo deste arquivo já está no Okiva. Não há nada novo para importar.</Note>}
-                <PrimaryButton disabled={selected.size === 0 || (beforeBase.length > 0 && counted === null)} onClick={confirm} loading={pending === 'confirm'} loadingText="Salvando lançamentos…">
-                  Confirmar {selected.size} {selected.size === 1 ? 'lançamento' : 'lançamentos'} ·{' '}
-                  {statement || selectedTotal < 0 ? `${selectedTotal < 0 ? '− ' : '+ '}${privateMoney(brl(Math.abs(selectedTotal)), hidden)}` : privateMoney(brl(selectedTotal), hidden)}
+                <PrimaryButton disabled={(selected.size === 0 && linkedIdx.length === 0) || (beforeBase.length > 0 && counted === null)} onClick={confirm} loading={pending === 'confirm'} loadingText="Salvando lançamentos…">
+                  {selected.size === 0 ? (
+                    `Ligar ${linkedIdx.length} ${linkedIdx.length === 1 ? 'lançamento' : 'lançamentos'}`
+                  ) : (
+                    <>
+                      Confirmar {selected.size} {selected.size === 1 ? 'lançamento' : 'lançamentos'} ·{' '}
+                      {statement || selectedTotal < 0 ? `${selectedTotal < 0 ? '− ' : '+ '}${privateMoney(brl(Math.abs(selectedTotal)), hidden)}` : privateMoney(brl(selectedTotal), hidden)}
+                    </>
+                  )}
                 </PrimaryButton>
               </div>
             )}
           </div>
         </div>
       </Page>
+    </div>
+  )
+}
+
+/** Parecido com algo que a pessoa já lançou: ela diz se é o mesmo (liga) ou se são diferentes (entra). */
+function SameOrNot(p: {
+  options: Transaction[]
+  current: Transaction
+  linked: boolean
+  added: boolean
+  bankAmount?: number
+  hidden: boolean
+  onPick: (id: string) => void
+  onSame: () => void
+  onDifferent: () => void
+}) {
+  const t = p.current
+  const describe = (x: Transaction) => `${x.name} · ${longDate(x.date)} · ${privateMoney(brl(Math.abs(x.amount)), p.hidden)}${x.recurrenceId ? ' · recorrente' : ''}`
+  return (
+    <div className="flex flex-col gap-2 pt-2 pl-[70px]">
+      {p.options.length > 1 ? (
+        <label className="flex flex-col gap-1 font-sat text-[12px] text-esk-lilac">
+          Parece com um destes que você já lançou:
+          <select
+            value={t.id}
+            onChange={(e) => p.onPick(e.target.value)}
+            className="cursor-pointer rounded-[10px] bg-esk-row px-2 py-1 font-sat text-[12px] text-white outline-none"
+          >
+            {p.options.map((x) => (
+              <option key={x.id} value={x.id} className="bg-esk-elevated text-white">
+                {describe(x)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <p className="font-sat text-[12px] leading-[1.4] text-esk-lilac">Parece com o que você já lançou: {describe(t)}</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Chip active={p.linked} onClick={p.onSame}>
+          É o mesmo
+        </Chip>
+        <Chip active={p.added} onClick={p.onDifferent}>
+          São diferentes
+        </Chip>
+      </div>
+      <p className="font-sat text-[12px] leading-[1.4] text-esk-subtle">
+        {p.linked
+          ? p.bankAmount !== undefined
+            ? `Fica o seu lançamento, com o valor do banco: ${privateMoney(brl(Math.abs(t.amount)), p.hidden)} → ${privateMoney(brl(p.bankAmount), p.hidden)}. Desfazer a importação volta o seu valor.`
+            : 'Fica o seu lançamento, com nome e categoria, marcado como conferido com o banco.'
+          : p.added
+            ? 'Este entra como novo, além do seu.'
+            : p.bankAmount !== undefined
+              ? `O valor é diferente (${privateMoney(brl(p.bankAmount), p.hidden)} no banco). Se for o mesmo, o seu passa para o valor do banco.`
+              : 'Escolha uma opção. Sem escolha, fica de fora.'}
+      </p>
     </div>
   )
 }

@@ -29,7 +29,7 @@ type Action =
   | { type: 'addTx'; tx: Transaction }
   | { type: 'updateTx'; tx: Transaction }
   | { type: 'deleteTx'; id: string }
-  | { type: 'importInvoice'; txs: Transaction[]; card: Card | null; invoice: InvoiceImport; cards?: Card[] }
+  | { type: 'importInvoice'; txs: Transaction[]; card: Card | null; invoice: InvoiceImport; cards?: Card[]; linked?: Transaction[] }
   /** Removes an imported invoice and every expense that came from it */
   | { type: 'undoInvoice'; id: string }
   | { type: 'setName'; name: string }
@@ -209,7 +209,7 @@ function reducer(state: AppState, action: Action): AppState {
       const card = action.card
       return {
         ...state,
-        transactions: [...action.txs, ...state.transactions],
+        transactions: [...action.txs, ...state.transactions.map((t) => action.linked?.find((x) => x.id === t.id) ?? t)],
         // A fatura já vem somada (compras novas menos estornos)
         cards: state.cards.map((c) => (card && c.id === card.id ? card : (action.cards?.find((x) => x.id === c.id) ?? c))),
         invoices: [action.invoice, ...state.invoices],
@@ -220,12 +220,15 @@ function reducer(state: AppState, action: Action): AppState {
       if (!inv) return state
       // Importação que somou (ou extrato): tira da fatura o que ela pôs e devolve os pagamentos.
       // Importação antiga trocava a fatura pelo total: desfaz só essa diferença.
-      const undone =
+      const removed =
         inv.previousInvoice === null ? state.transactions.filter((t) => t.invoiceId === inv.id).reduce((cs, t) => invoiceOf(cs, t, -1), state.cards) : state.cards
+      // Lançamentos da pessoa ligados a esta importação voltam como eram (valor dela, sem o código do banco)
+      const unlink = (t: Transaction): Transaction => ({ ...t, amount: t.linkedPrevAmount ?? t.amount, externalId: undefined, linkedInvoiceId: undefined, linkedPrevAmount: undefined })
+      const undone = state.transactions.filter((t) => t.linkedInvoiceId === inv.id).reduce((cs, t) => invoiceOf(invoiceOf(cs, t, -1), unlink(t), 1), removed)
       return {
         ...state,
         ...dropMovesOf(state, (t) => t.invoiceId === inv.id),
-        transactions: state.transactions.filter((t) => t.invoiceId !== inv.id),
+        transactions: state.transactions.filter((t) => t.invoiceId !== inv.id).map((t) => (t.linkedInvoiceId === inv.id ? unlink(t) : t)),
         cards: undone.map((c) =>
             c.id === inv.cardId && inv.previousInvoice !== null ? { ...c, invoice: round2(c.invoice - (inv.total - inv.previousInvoice)) } : c,
           ),

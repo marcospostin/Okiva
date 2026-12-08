@@ -70,6 +70,10 @@ export interface Transaction {
   invoiceId?: string
   /** Código do lançamento no arquivo do banco, para não importar duas vezes */
   externalId?: string
+  /** Lançamento da pessoa ligado ao do banco por esta importação ("É o mesmo"). Desfazer desliga. */
+  linkedInvoiceId?: string
+  /** Valor da pessoa antes de aceitar o do banco, para desfazer */
+  linkedPrevAmount?: number
 }
 
 /** An invoice file read by the AI and confirmed by the person. */

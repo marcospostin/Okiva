@@ -112,6 +112,8 @@ export const toTx = (r: Row<'transactions'>): Transaction => ({
   alreadyInInvoice: r.already_in_invoice || undefined,
   removedCard: r.removed_card ?? undefined,
   externalId: r.external_id ?? undefined,
+  linkedInvoiceId: r.linked_invoice_id ?? undefined,
+  linkedPrevAmount: r.linked_prev_amount === null ? undefined : num(r.linked_prev_amount),
 })
 
 // Parcelas e recorrência não vão no insert/update comum: parcelas passam por save_installments
@@ -389,6 +391,7 @@ interface ImportRpcResult {
   transactions: Row<'transactions'>[]
   card: Row<'cards'> | null
   cards?: Row<'cards'>[]
+  linked?: Row<'transactions'>[]
   duplicate: boolean
 }
 
@@ -415,6 +418,7 @@ export const sbInvoicesApi = {
         p_total: input.total,
         p_items: items,
         p_sum: true,
+        ...(input.links?.length ? { p_links: input.links.map((l) => ({ tx_id: l.tx.id, external_id: l.externalId, ...(l.amount !== undefined ? { amount: l.amount } : {}) })) } : {}),
         ...(input.ongoing?.length
           ? { p_ongoing: input.ongoing.map((o) => ({ name: o.name, category: o.category, amount: o.amount, current: o.current, total: o.total, date: o.date, in_invoice: o.currentInInvoice ?? false, skip_rules: true })) }
           : {}),
@@ -422,7 +426,7 @@ export const sbInvoicesApi = {
     )) as unknown as ImportRpcResult
     // Idempotência: o mesmo lançamento do banco não entra duas vezes
     if (r.duplicate) throw new ApiError('Esses lançamentos já foram importados. Veja em Cartões → Arquivos importados.', 409)
-    return { invoice: toInvoice(r.invoice), transactions: r.transactions.map(toTx), card: r.card ? toCard(r.card) : null, cards: (r.cards ?? []).map(toCard) }
+    return { invoice: toInvoice(r.invoice), transactions: r.transactions.map(toTx), card: r.card ? toCard(r.card) : null, cards: (r.cards ?? []).map(toCard), linked: (r.linked ?? []).map(toTx) }
   },
   list: async () => {
     const me = await uid()

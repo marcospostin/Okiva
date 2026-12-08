@@ -46,6 +46,8 @@ export interface ImportInvoiceInput {
   items: TransactionInput[]
   /** Compras parceladas lidas na fatura (com cartão): criadas na mesma operação da importação */
   ongoing?: Omit<OngoingInstallmentInput, 'cardId' | 'invoiceId'>[]
+  /** "É o mesmo": lançamentos da pessoa que ganham o código do banco (e, se ela aceitou, o valor do banco) */
+  links?: { tx: Transaction; externalId: string; amount?: number }[]
 }
 
 export interface ImportInvoiceResult {
@@ -55,6 +57,8 @@ export interface ImportInvoiceResult {
   card: Card | null
   /** Cartões cuja fatura mudou por pagamento de fatura lido no extrato */
   cards?: Card[]
+  /** Lançamentos da pessoa já ligados (com o código do banco) */
+  linked?: Transaction[]
 }
 
 /** Dados que o backend devolve no login / ao abrir o app. */
@@ -141,13 +145,23 @@ const invoicesRest = {
         )
       : []
     const transactions = [...input.items.map((t) => ({ ...t, id: uid(), invoiceId: invoice.id })), ...ongoing]
+    const linked = (input.links ?? []).map(({ tx, externalId, amount }) => ({
+      ...tx,
+      externalId,
+      linkedInvoiceId: invoice.id,
+      amount: amount ?? tx.amount,
+      linkedPrevAmount: amount !== undefined && amount !== tx.amount ? tx.amount : undefined,
+    }))
+    // Valor do banco aceito num gasto do cartão: a fatura muda pela diferença
+    const withLinks = (cs: Card[]) => linked.reduce((acc, t, i) => adjustInvoice(adjustInvoice(acc, input.links![i].tx, -1, importedAt), t, 1, importedAt), cs)
     return mock(
       {
         invoice,
         transactions,
         // Cada compra nova soma na fatura; estorno diminui
-        card: currentCard ? transactions.reduce((cs, t) => adjustInvoice(cs, t, 1, importedAt), [currentCard])[0] : null,
+        card: currentCard ? withLinks(transactions.reduce((cs, t) => adjustInvoice(cs, t, 1, importedAt), [currentCard]))[0] : null,
         cards,
+        linked,
       },
       500,
     )

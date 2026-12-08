@@ -124,6 +124,24 @@ describe('repetidos', () => {
     expect(statuses([asTx(uber, { accountId: 'b' })])[2]).toBe('new')
     expect(statuses([asTx(uber, { kind: 'income' })])[2]).toBe('new')
   })
+  it('É o mesmo: recorrente uns dias depois, várias opções, já ligado não volta', () => {
+    const uber = { ...items[2], externalId: undefined }
+    const rec = asTx(uber, { source: 'manual', date: '2026-11-26', recurrenceId: 'r' })
+    expect(statuses([rec])[2]).toBe('similar')
+    expect(statuses([asTx(uber, { source: 'manual', date: '2026-11-26' })])[2]).toBe('new')
+    const two = matchItems(items, [asTx(uber, { source: 'manual', date: '2026-12-01' }), asTx(uber, { source: 'manual', date: '2026-12-03' })], { accountId: 'a' })[2]
+    expect(two.options?.length).toBe(2)
+    expect(two.tx?.date).toBe('2026-12-01')
+    expect(statuses([asTx(uber, { source: 'manual', date: '2026-12-01', externalId: 'outro' })])[2]).toBe('new')
+  })
+  it('conta que muda de valor: só com o mesmo nome, e avisa que o valor é outro', () => {
+    const luz = toFileItems(parseOfx(ofx('BANKMSGSRSV1', row('20261205', '-131.40', '9', 'ENEL ENERGIA SP')), T), 'account', T).items
+    const mine = (name: string, amount: number) => asTx({ name, amount, date: '2026-12-02' }, { source: 'manual', recurrenceId: 'r' })
+    expect(matchItems(luz, [mine('Enel', 118.9)], { accountId: 'a' })[0]).toMatchObject({ status: 'similar', amountDiffers: true })
+    expect(matchItems(luz, [mine('Luz', 118.9)], { accountId: 'a' })[0].status).toBe('new')
+    expect(matchItems(luz, [mine('Enel', 400)], { accountId: 'a' })[0].status).toBe('new')
+    expect(matchItems(luz, [mine('Pagamento Pix', 118.9)], { accountId: 'a' })[0].status).toBe('new')
+  })
   it('CSV e OFX do mesmo período não duplicam, nem FITID repetido some', () => {
     const c = csv('Data;Descrição;Valor\n01/12/2026;Café;-8,00\n01/12/2026;Café;-8,00', 'account').items
     expect(matchItems(c, items.map((i) => asTx(i)), { accountId: 'a' }).map((m) => m.status)).toEqual(['imported', 'imported'])

@@ -10,11 +10,29 @@ export type MatchStatus = 'new' | 'imported' | 'similar'
 export interface Match {
   status: MatchStatus
   tx?: Transaction
+  /** Parecidos: outros lançamentos que também podem ser o mesmo (o primeiro é `tx`) */
+  options?: Transaction[]
+  /** Parecido pelo nome, mas o valor é outro (conta que muda todo mês) */
+  amountDiffers?: boolean
 }
 
 const cents = (n: number) => Math.round(n * 100)
 const dayDiff = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5
 const SIMILAR_DAYS = 3
+/** Recorrente pode cair uns dias antes ou depois no banco */
+const RECURRING_DAYS = 7
+
+/** Palavras que não dizem quem é ("compra", "pix"…) não contam na comparação de nomes. */
+const FILLER = new Set(['pagamento', 'pagto', 'compra', 'debito', 'credito', 'pix', 'transferencia', 'enviada', 'enviado', 'recebida', 'recebido', 'pelo', 'pela', 'para', 'com', 'ltda', 'conta', 'fatura', 'boleto'])
+const words = (s: string) =>
+  normalizeLabel(s)
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !FILLER.has(w) && !/^\d+$/.test(w))
+/** "ENEL ENERGIA SP" e "Enel" são o mesmo nome; "Luz" e "ENEL" não (aí só vale o valor). */
+export function sameName(a: string, b: string): boolean {
+  const wb = words(b)
+  return words(a).some((x) => wb.some((y) => x === y || (x.length >= 4 && y.length >= 4 && (x.startsWith(y) || y.startsWith(x)))))
+}
 
 /**
  * imported = já veio de outro arquivo (mesmo código do banco, ou mesma data e valor);
@@ -31,15 +49,20 @@ export function matchItems(items: FileItem[], transactions: Transaction[], dest:
   )
   const used = new Set<string>()
   const out: Match[] = items.map(() => ({ status: 'new' }))
-  const pass = (status: MatchStatus, ok: (it: FileItem, t: Transaction) => boolean, near = false) =>
+  const pass = (status: MatchStatus, ok: (it: FileItem, t: Transaction) => boolean, near = false, extra: Partial<Match> = {}) =>
     items.forEach((it, i) => {
       if (out[i].status !== 'new') return
       const hits = pool.filter((t) => !used.has(t.id) && ok(it, t))
-      if (near) hits.sort((a, b) => dayDiff(a.date, it.date) - dayDiff(b.date, it.date))
+      if (near) hits.sort((a, b) => dayDiff(a.date, it.fileDate) - dayDiff(b.date, it.fileDate))
       if (!hits[0]) return
       used.add(hits[0].id)
-      out[i] = { status, tx: hits[0] }
+      out[i] = { status, tx: hits[0], ...(status === 'similar' ? { options: hits.slice(0, 3) } : {}), ...extra }
     })
+  /** Pode ser ligado ao do banco ("É o mesmo"): ainda sem código e do mesmo destino */
+  const linkable = (t: Transaction) =>
+    !t.externalId &&
+    t.posted !== false &&
+    (dest.cardId ? kindOf(t) === 'expense' : !!dest.accountId && t.accountId === dest.accountId && ['expense', 'income', 'invoice_payment'].includes(kindOf(t)))
   /** Dinheiro que entra ou sai do destino (transferência conta nos dois sentidos) */
   const sameDirection = (it: FileItem, t: Transaction) => {
     const k = kindOf(t)
@@ -63,11 +86,38 @@ export function matchItems(items: FileItem[], transactions: Transaction[], dest:
   )
   // Arquivo em outro formato, ou código que o banco mudou: mesmo dia, valor e sentido
   pass('imported', (it, t) => t.source === 'fatura' && !t.installment && !it.installment && sameDirection(it, t) && sameAmount(it, t) && t.date === it.date)
-  // Outra leitura com a data um pouco diferente, mas o mesmo nome
+  // Lançado à mão (ou recorrente) com o mesmo valor, perto da data: a pessoa diz se é o mesmo
   pass(
     'similar',
-    (it, t) => !(t.installment && it.installment) && sameDirection(it, t) && sameAmount(it, t) && dayDiff(it.fileDate, t.date) <= SIMILAR_DAYS && (t.source === 'manual' || (dayDiff(it.date, t.date) > 0 && !t.externalId)),
+    (it, t) =>
+      linkable(t) &&
+      !(t.installment && it.installment) &&
+      sameDirection(it, t) &&
+      sameAmount(it, t) &&
+      dayDiff(it.fileDate, t.date) <= (t.recurrenceId ? RECURRING_DAYS : SIMILAR_DAYS) &&
+      (t.source === 'manual' || dayDiff(it.date, t.date) > 0),
     true,
+  )
+  // Conta que muda de valor (luz, água): mesmo nome, valor perto. Nunca troca sozinho: a pessoa decide.
+  pass(
+    'similar',
+    (it, t) => {
+      const ratio = it.amount / Math.abs(t.amount)
+      return (
+        linkable(t) &&
+        t.source === 'manual' &&
+        !t.installment &&
+        !it.installment &&
+        sameDirection(it, t) &&
+        !sameAmount(it, t) &&
+        ratio >= 0.5 &&
+        ratio <= 2 &&
+        dayDiff(it.fileDate, t.date) <= (t.recurrenceId ? RECURRING_DAYS + 3 : SIMILAR_DAYS) &&
+        sameName(it.name, t.name)
+      )
+    },
+    true,
+    { amountDiffers: true },
   )
   return out
 }

@@ -165,6 +165,8 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
   const [all, setAll] = useState(false)
   if (!inv) return null
   const txs = state.transactions.filter((t) => t.invoiceId === inv.id)
+  /** Lançamentos da pessoa que esta importação ligou ao banco ("É o mesmo") */
+  const linkedTxs = state.transactions.filter((t) => t.linkedInvoiceId === inv.id)
   const card = inv.cardId ? state.cards.find((c) => c.id === inv.cardId) : undefined
   const statement = !!inv.accountId
   const signedAmount = (t: (typeof txs)[number]) => (kindOf(t) === 'income' ? t.amount : -t.amount)
@@ -181,6 +183,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
             [statement ? 'Importado em' : 'Importada em', longDate(inv.importedAt)],
             ...(statement ? [] : [['Total do arquivo', privateMoney(brl(inv.total), hidden)] as [string, string]]),
             ['Lançamentos', `${txs.length} · ${statement ? (sum < 0 ? '− ' : '+ ') : ''}${privateMoney(brl(Math.abs(sum)), hidden)}`],
+            ...(linkedTxs.length ? [['Ligados aos seus', String(linkedTxs.length)] as [string, string]] : []),
           ]}
         />
         {txs.length > 0 && (
@@ -220,7 +223,7 @@ export function InvoiceImportSheet({ close, id }: { close: () => void; id: strin
           onOpen={() => setConfirm(true)}
           onCancel={() => setConfirm(false)}
           label="Desfazer importação"
-          question={`Apagar ${plural(txs.length, 'lançamento', 'lançamentos')} ${statement ? 'deste extrato' : 'desta fatura'}?${restores ? ` A fatura do ${cardShort(card!)} volta para ${privateMoney(brl(inv.previousInvoice!), hidden)}.` : card ? ` O que foi somado sai da fatura do ${cardShort(card)}.` : ''}`}
+          question={`${txs.length ? `Apagar ${plural(txs.length, 'lançamento', 'lançamentos')} ${statement ? 'deste extrato' : 'desta fatura'}?` : 'Desfazer esta importação?'}${linkedTxs.length ? ` ${plural(linkedTxs.length, 'lançamento seu volta', 'lançamentos seus voltam')} como ${linkedTxs.length === 1 ? 'era' : 'eram'}, sem apagar.` : ''}${restores ? ` A fatura do ${cardShort(card!)} volta para ${privateMoney(brl(inv.previousInvoice!), hidden)}.` : card ? ` O que foi somado sai da fatura do ${cardShort(card)}.` : ''}`}
           loading={pending === 'delete'}
           onConfirm={async () => {
             if (await run('delete', () => invoicesApi.remove(inv.id), () => dispatch({ type: 'undoInvoice', id: inv.id }), 'Importação desfeita', 'Não deu para desfazer. Tente de novo.')) close()
