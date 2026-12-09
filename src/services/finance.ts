@@ -24,6 +24,7 @@ import {
   sbRecurrencesApi,
   sbRulesApi,
   sbTransactionsApi,
+  type RuleInput,
 } from './supabaseApi'
 import { normalizeLabel } from '../data/categories'
 
@@ -357,9 +358,13 @@ const installmentsRest = {
 /* ------------------------------------------------- regras aprendidas */
 
 const rulesRest = {
-  /** PUT /api/category-rules — { pattern, category }. O servidor normaliza o nome; um nome tem uma regra só. */
-  save: (pattern: string, category: CategoryId, existingId?: string): Promise<CategoryRule> =>
-    USE_MOCK ? mock({ id: existingId ?? `rule_${uid()}`, pattern: normalizeLabel(pattern), category }) : request('PUT', '/api/category-rules', { pattern, category }),
+  /** PUT /api/category-rules — { pattern, category, renameTo }. O servidor normaliza o nome; um nome tem uma regra só. */
+  save: (rule: RuleInput, existingId?: string): Promise<CategoryRule> => {
+    const renameTo = rule.renameTo?.trim().replace(/\s+/g, ' ') || undefined
+    return USE_MOCK
+      ? mock({ id: existingId ?? `rule_${uid()}`, pattern: normalizeLabel(rule.pattern), category: rule.category, ...(renameTo ? { renameTo } : {}) })
+      : request('PUT', '/api/category-rules', { ...rule, renameTo })
+  },
   /** DELETE /api/category-rules/:id */
   remove: (id: string): Promise<void> => (USE_MOCK ? mock(undefined) : request('DELETE', `/api/category-rules/${id}`)),
 }

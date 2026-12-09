@@ -1,6 +1,6 @@
 /** Compara o arquivo com o que já está no Okiva e sugere categorias (sem IA). */
 import { normalizeLabel } from '../data/categories'
-import type { AppState, CategoryId, Transaction } from '../types'
+import type { AppState, CategoryId, CategoryRule, Transaction } from '../types'
 import type { FileItem } from './importFile'
 import { isExpense, isRefund, kindOf } from './ledger'
 
@@ -172,7 +172,7 @@ export function categoryGuesser(state: GuessState): (name: string, bankName?: st
     if (!t.installment || t.installment.number === 1 || !m.has(t.category)) m.set(t.category, (m.get(t.category) ?? 0) + 1)
     history.set(key, m)
   }
-  const rules = new Map(state.categoryRules.filter((r) => own.has(r.category)).map((r) => [r.pattern, r.category]))
+  const rules = new Map(state.categoryRules.flatMap((r) => (r.category && own.has(r.category) ? [[r.pattern, r.category] as const] : [])))
   // Chave sem números ("UBER TRIP 1234" = "UBER TRIP 5678"); regras antigas guardaram o nome inteiro
   const ruleOf = (s: string) => rules.get(ruleKey(s)) ?? rules.get(normalizeLabel(s))
 
@@ -208,6 +208,13 @@ export function ruleKey(name: string): string {
     .replace(/\s+/g, ' ')
     .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
   return (cut.match(/[a-z]/g)?.length ?? 0) >= 3 ? cut : key
+}
+
+/** Nome escolhido pela pessoa para um nome do banco ("sempre renomear assim"), ou undefined. */
+export function renamer(rules: CategoryRule[]): (name: string, bankName?: string) => string | undefined {
+  const names = new Map(rules.flatMap((r) => (r.renameTo ? [[r.pattern, r.renameTo] as const] : [])))
+  const of = (s: string) => names.get(ruleKey(s)) ?? names.get(normalizeLabel(s))
+  return (name, bankName) => of(name) ?? (bankName ? of(bankName) : undefined)
 }
 
 /** Nome da marca variada ("AMAZON MARKETPLACE SP" e "Amazon BR" → "amazon"), ou undefined. */

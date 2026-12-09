@@ -6,7 +6,7 @@ import { DepositSheet, GoalSheet, SaveSheet } from './host/goals'
 import { GoalDetailSheet, WithdrawSheet } from './host/goalDetail'
 import { GoalPartsSheet, LinkGoalSheet, YieldSheet } from './host/goalPlace'
 import { IncomeSheet } from './host/income'
-import { BudgetSheet, CapSheet, CategoriesSheet, CategorySheet } from './host/budget'
+import { BudgetSheet, CapSheet, CategoriesSheet, CategorySheet, RuleSheet, RulesSheet } from './host/budget'
 import { BalanceSheet, PlusSheet } from './host/misc'
 
 /** Cada abertura de sheet ganha um número: reabrir (mesmo do mesmo tipo) começa o formulário do zero. */
@@ -109,6 +109,10 @@ function SheetSwitch({ sheet, close }: { sheet: SheetState; close: () => void })
       return <CategoriesSheet close={close} />
     case 'category':
       return <CategorySheet close={close} id={sheet.id} />
+    case 'rules':
+      return <RulesSheet close={close} />
+    case 'rule':
+      return <RuleSheet close={close} id={sheet.id} />
     case 'invoiceImport':
       return <InvoiceImportSheet close={close} id={sheet.id} />
   }

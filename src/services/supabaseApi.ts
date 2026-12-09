@@ -306,7 +306,7 @@ export async function loadAccount(): Promise<AppState> {
     accounts: accounts.map(toAccount),
     recurrences: recurrences.map(toRecurrence),
     notificationPrefs: { ...initialPrefs, ...((profile.notification_prefs ?? {}) as Partial<NotificationPrefs>) },
-    categoryRules: rules.map((r): CategoryRule => ({ id: r.id, pattern: r.pattern, category: r.category })),
+    categoryRules: rules.map(toRule),
     cards: cards.map(toCard),
     cardOrder: cards.map((c) => c.id),
     goals: goals.map(toGoal),
@@ -598,13 +598,24 @@ export const sbBudgetApi = {
 
 /* ------------------------------------------------- regras aprendidas */
 
+/** Regra para salvar: nome do banco (sem números) → categoria e/ou nome escolhido */
+export interface RuleInput {
+  pattern: string
+  category: CategoryId | null
+  renameTo?: string | null
+}
+const toRule = (r: { id: string; pattern: string; category: string | null; rename_to: string | null }): CategoryRule => ({
+  id: r.id,
+  pattern: r.pattern,
+  category: r.category,
+  ...(r.rename_to ? { renameTo: r.rename_to } : {}),
+})
+
 export const sbRulesApi = {
-  save: async (pattern: string, category: CategoryId, existingId?: string): Promise<CategoryRule> => {
-    const q = existingId
-      ? sb().from('category_rules').update({ pattern, category }).eq('id', existingId)
-      : sb().from('category_rules').insert({ pattern, category })
-    const r = await run(q.select().single())
-    return { id: r.id, pattern: r.pattern, category: r.category }
+  save: async (rule: RuleInput, existingId?: string): Promise<CategoryRule> => {
+    const row = { pattern: rule.pattern, category: rule.category, rename_to: rule.renameTo ?? null }
+    const q = existingId ? sb().from('category_rules').update(row).eq('id', existingId) : sb().from('category_rules').insert(row)
+    return toRule(await run(q.select().single()))
   },
   remove: async (id: string) => {
     await run(sb().from('category_rules').delete().eq('id', id))

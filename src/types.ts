@@ -180,7 +180,10 @@ export interface CategoryRule {
   id: string
   /** Nome normalizado (sem acento, minúsculo, espaços simples) */
   pattern: string
-  category: CategoryId
+  /** null = regra só de nome */
+  category: CategoryId | null
+  /** Nome que a pessoa escolheu para esse nome do banco ("UBER TRIP" → "Uber") */
+  renameTo?: string
 }
 
 /** Avisos que a pessoa quer receber. `news` (novidades) começa desligado: consentimento explícito. */

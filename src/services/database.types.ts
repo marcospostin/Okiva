@@ -190,26 +190,29 @@ export type Database = {
       }
       category_rules: {
         Row: {
-          category: string
+          category: string | null
           created_at: string
           id: string
           pattern: string
+          rename_to: string | null
           updated_at: string
           user_id: string
         }
         Insert: {
-          category: string
+          category?: string | null
           created_at?: string
           id?: string
           pattern: string
+          rename_to?: string | null
           updated_at?: string
           user_id?: string
         }
         Update: {
-          category?: string
+          category?: string | null
           created_at?: string
           id?: string
           pattern?: string
+          rename_to?: string | null
           updated_at?: string
           user_id?: string
         }

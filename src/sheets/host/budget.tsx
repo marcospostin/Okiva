@@ -12,7 +12,7 @@ import { budgetApi, categoriesApi, rulesApi } from '../../services/finance'
 import { useMutation } from '../../state/useMutation'
 import { useUI } from '../../state/ui'
 import { ConfirmDelete, useLast } from '../MoneySheets'
-import type { CategoryId } from '../../types'
+import type { CategoryId, CategoryRule } from '../../types'
 import { plural } from './common'
 import { activeIncome, capExcess, capsLeft, planExcess, totalExcess } from '../../lib/income'
 import { LimitNote, Notice } from './income'
@@ -293,7 +293,134 @@ export function CategoriesSheet({ close }: { close: () => void }) {
           </div>
         )}
         <PrimaryButton onClick={() => openSheet({ type: 'category' })}>Nova categoria</PrimaryButton>
+        <button
+          type="button"
+          onClick={() => openSheet({ type: 'rules' })}
+          className="flex items-center gap-3 rounded-[20px] bg-esk-elevated px-4 py-4 text-left transition hover:opacity-80"
+        >
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="font-sat text-[15px] font-medium text-white">Regras de importação</span>
+            <span className="font-sat text-[13px] text-esk-subtle">
+              {state.categoryRules.length ? plural(state.categoryRules.length, 'regra', 'regras') : 'Nenhuma ainda'} · nomes que entram classificados ou renomeados
+            </span>
+          </span>
+          <ChevronRight size={16} className="shrink-0 text-esk-subtle" aria-hidden />
+        </button>
       </div>
+    </Sheet>
+  )
+}
+
+/* -------------------------------------------------------------- Regras */
+
+/** O que a regra faz, em uma linha: "→ Lazer · aparece como “Uber”" */
+function ruleSummary(state: Parameters<typeof categoryMeta>[0], r: CategoryRule) {
+  return [r.category && hasCategory(state, r.category) ? `→ ${categoryMeta(state, r.category).label}` : null, r.renameTo ? `aparece como “${r.renameTo}”` : null].filter(Boolean).join(' · ')
+}
+
+/** Todas as regras: tocar abre para mudar ou apagar. Mudar não mexe no que já foi lançado. */
+export function RulesSheet(_props: { close: () => void }) {
+  const { state } = useStore()
+  const { openSheet } = useUI()
+  const rules = [...state.categoryRules].sort((a, b) => a.pattern.localeCompare(b.pattern))
+  return (
+    <Sheet title="Regras de importação" onClose={() => openSheet({ type: 'categories' })}>
+      <div className="flex flex-col gap-5">
+        <p className="-mt-2 font-sat text-[13px] text-esk-muted">
+          Valem para as próximas faturas e extratos importados. Mudar ou apagar uma regra não altera os lançamentos que já estão no Okiva.
+        </p>
+        {rules.length === 0 ? (
+          <p className="rounded-[18px] bg-esk-elevated px-4 py-4 font-sat text-[14px] text-esk-muted">
+            Nenhuma regra ainda. Ao importar, use “Sempre classificar assim” ou “Sempre usar esse nome” para criar uma.
+          </p>
+        ) : (
+          <div className="flex flex-col rounded-[24px] bg-esk-elevated px-4">
+            {rules.map((r, i) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => openSheet({ type: 'rule', id: r.id })}
+                className={cx('flex items-center gap-3 py-4 text-left transition hover:opacity-80', i > 0 && 'border-t border-esk-border')}
+              >
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-sat text-[15px] font-medium text-white uppercase">{r.pattern}</span>
+                  <span className="truncate font-sat text-[13px] text-esk-subtle">{ruleSummary(state, r) || 'Sem efeito'}</span>
+                </span>
+                <ChevronRight size={16} className="shrink-0 text-esk-subtle" aria-hidden />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </Sheet>
+  )
+}
+
+/** Mudar a categoria e/ou o nome de uma regra, ou apagar. Precisa ficar com pelo menos um dos dois. */
+export function RuleSheet({ id }: { close: () => void; id: string }) {
+  const { state, dispatch } = useStore()
+  const { openSheet } = useUI()
+  const { run, pending } = useMutation()
+  const rule = useLast(state.categoryRules.find((r) => r.id === id))
+  const [category, setCategory] = useState<CategoryId | null>(rule?.category && hasCategory(state, rule.category) ? rule.category : null)
+  const [name, setName] = useState(rule?.renameTo ?? '')
+  const [confirm, setConfirm] = useState(false)
+  const [tries, setTries] = useState(0)
+  const back = () => openSheet({ type: 'rules' })
+  if (!rule) return null
+  const renameTo = name.trim().replace(/\s+/g, ' ')
+  const empty = !category && !renameTo
+  async function save() {
+    setTries((n) => n + 1)
+    if (empty || !rule) return
+    const ok = await run('save', () => rulesApi.save({ pattern: rule.pattern, category, renameTo: renameTo || null }, rule.id), (r) => dispatch({ type: 'saveRule', rule: r }), 'Regra atualizada')
+    if (ok) back()
+  }
+  async function remove() {
+    const ok = await run('delete', () => rulesApi.remove(rule!.id), () => dispatch({ type: 'deleteRule', id: rule!.id }), 'Regra apagada', 'Não deu para apagar. Tente de novo.')
+    if (ok) back()
+  }
+  return (
+    <Sheet title="Regra" onClose={back}>
+      <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); save() }}>
+        <div className="rounded-[18px] bg-esk-elevated px-4 py-3">
+          <p className="font-sat text-[12px] text-esk-subtle">Nome no banco</p>
+          <p className="break-words font-sat text-[15px] font-medium text-white uppercase">{rule.pattern}</p>
+          <p className="pt-1 font-sat text-[12px] text-esk-subtle">Números que mudam a cada compra (códigos, parcelas) não contam.</p>
+        </div>
+        <Field label="Aparece como" htmlFor="rule-name">
+          <input id="rule-name" className={inputClass} value={name} maxLength={120} placeholder="Manter o nome do banco" onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Categoria">
+          <div className="flex flex-wrap gap-2">
+            <Chip active={category === null} onClick={() => setCategory(null)}>
+              Não classificar
+            </Chip>
+            {state.customCategories.map((c) => (
+              <Chip key={c.id} active={category === c.id} onClick={() => setCategory(c.id)}>
+                {c.label}
+              </Chip>
+            ))}
+          </div>
+        </Field>
+        {tries > 0 && empty ? (
+          <p className="-mt-2 font-sat text-[13px] text-esk-lilac">Escolha um nome ou uma categoria. Se não quiser nenhum dos dois, apague a regra.</p>
+        ) : (
+          <p className="-mt-2 font-sat text-[13px] text-esk-subtle">Vale para as próximas importações. Os lançamentos que já estão no Okiva não mudam.</p>
+        )}
+        <PrimaryButton type="submit" loading={pending === 'save'}>
+          Salvar regra
+        </PrimaryButton>
+        <ConfirmDelete
+          open={confirm}
+          onOpen={() => setConfirm(true)}
+          onCancel={() => setConfirm(false)}
+          onConfirm={remove}
+          label="Apagar regra"
+          question="Apagar esta regra? As próximas importações com esse nome voltam a precisar de você."
+          loading={pending === 'delete'}
+        />
+      </form>
     </Sheet>
   )
 }
@@ -377,7 +504,12 @@ export function CategorySheet({ id }: { close: () => void; id?: string }) {
                   <button
                     type="button"
                     disabled={!!pending}
-                    onClick={() => run(`rule-${r.id}`, () => rulesApi.remove(r.id), () => dispatch({ type: 'deleteRule', id: r.id }), 'Regra removida')}
+                    onClick={() =>
+                      // Regra que também renomeia continua valendo para o nome
+                      r.renameTo
+                        ? run(`rule-${r.id}`, () => rulesApi.save({ pattern: r.pattern, category: null, renameTo: r.renameTo }, r.id), (rule) => dispatch({ type: 'saveRule', rule }), 'Regra removida')
+                        : run(`rule-${r.id}`, () => rulesApi.remove(r.id), () => dispatch({ type: 'deleteRule', id: r.id }), 'Regra removida')
+                    }
                     className="shrink-0 font-sat text-[13px] font-medium text-esk-lilac hover:underline disabled:opacity-40"
                   >
                     Remover

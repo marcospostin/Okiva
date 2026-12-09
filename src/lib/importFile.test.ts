@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Transaction } from '../types'
 import { cleanName, dateOrder, decodeText, parseAmount, parseCsv, parseDate, parseOfx, readCsvTable, sampleOfx, toFileItems } from './importFile'
-import { categoryGuesser, isOwnName, matchItems, ruleKey } from './importMatch'
+import { categoryGuesser, isOwnName, matchItems, renamer, ruleKey } from './importMatch'
 import { accountEffect, balanceEffect } from './ledger'
 
 const T = '2026-12-03'
@@ -202,7 +202,7 @@ describe('repetidos', () => {
 
 describe('categorias', () => {
   const cats = ['outros', 'alimentacao', 'assinaturas', 'transporte'].map((id) => ({ id, label: id, color: '#fff' }))
-  const guess = (transactions: Transaction[] = [], categoryRules: { id: string; pattern: string; category: string }[] = []) =>
+  const guess = (transactions: Transaction[] = [], categoryRules: { id: string; pattern: string; category: string | null; renameTo?: string }[] = []) =>
     categoryGuesser({ transactions, categoryRules, customCategories: cats })
   const spent = (name: string, category: string) => asTx({ name, amount: 1, date: T }, { category })
   it('loja variada nunca vem preenchida, nem com regra; a regra vira atalho', () => {
@@ -235,6 +235,21 @@ describe('categorias', () => {
     const h = guess([spent('UBER TRIP', 'transporte'), spent('UBER TRIP', 'outros')], [{ id: '1', pattern: 'uber trip', category: 'outros' }, { id: '2', pattern: 'amazon br', category: 'outros' }])
     expect(h('UBER TRIP 4321')).toMatchObject({ category: 'outros', certainty: 'sure' })
     expect(h('AMAZON BR').certainty).toBe('mixed')
+  })
+  it('regra só de nome não classifica; renomear acha pelo nome sem números ou pelo nome do banco', () => {
+    const rules = [
+      { id: '1', pattern: 'uber trip', category: null, renameTo: 'Uber' },
+      { id: '4', pattern: 'loja qualquer', category: null, renameTo: 'Loja' },
+      { id: '2', pattern: 'amazon marketplace', category: null, renameTo: 'Amazon' },
+      { id: '3', pattern: 'padaria x', category: 'alimentacao' },
+    ]
+    const rename = renamer(rules)
+    expect(rename('UBER TRIP 5555')).toBe('Uber')
+    expect(rename('Outro nome', 'AMAZON MARKETPLACE')).toBe('Amazon')
+    expect(rename('PADARIA X')).toBeUndefined()
+    expect(guess([], rules)('LOJA QUALQUER').certainty).toBe('none')
+    // Loja variada pode ser renomeada, mas continua sem categoria automática
+    expect(guess([], rules)('AMAZON MARKETPLACE').certainty).toBe('mixed')
   })
 })
 

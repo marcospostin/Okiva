@@ -7,7 +7,7 @@ import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListR
 import { today } from '../data/mock'
 import { brl, brlShort, longDate, privateMoney, relativeDay, toISO, uid } from '../lib/format'
 import { decodeText, ImportFileError, parseCsv, parseOfx, readCsvTable, rememberedMapping, rememberMapping, sampleOfx, toFileItems, type CsvMapping, type CsvTable, type FileItem, type FileReading, type ParsedFile } from '../lib/importFile'
-import { categoryGuesser, isOwnName, matchItems, mixedBrand, ruleKey, type CategoryGuess, type Match } from '../lib/importMatch'
+import { categoryGuesser, isOwnName, matchItems, mixedBrand, renamer, ruleKey, type CategoryGuess, type Match } from '../lib/importMatch'
 import { accountEffect, INCOME_SOURCES, isIncomeSource, kindOf, round2 } from '../lib/ledger'
 import { invoiceFileKind, readInvoice, withInstallments, type InvoiceFileKind, type InvoiceItem, type InvoiceResult } from '../services/ai'
 import { DemoNotice } from '../components/DemoNotice'
@@ -60,6 +60,10 @@ export default function Invoice() {
   const [cats, setCats] = useState<Record<number, CategoryId | null>>({})
   /** "Sempre classificar assim": itens cuja categoria escolhida vira regra para esse nome */
   const [always, setAlways] = useState<Set<number>>(new Set())
+  /** Nome escolhido pela pessoa na importação (o do banco fica em "No banco") */
+  const [names, setNames] = useState<Record<number, string>>({})
+  /** "Sempre usar esse nome": itens cujo nome escolhido vira regra */
+  const [alwaysName, setAlwaysName] = useState<Set<number>>(new Set())
   /** Destino escolhido antes de enviar: "card:<id>" (fatura) ou "account:<id>" (extrato) */
   const [dest, setDest] = useState(() => (state.cards[0] ? `card:${state.cards[0].id}` : state.accounts[0] ? `account:${state.accounts[0].id}` : ''))
   const destType = dest.startsWith('account:') ? 'account' : 'card'
@@ -152,6 +156,8 @@ export default function Invoice() {
     )
     setCats({})
     setAlways(new Set())
+    setNames({})
+    setAlwaysName(new Set())
     setPayCards({})
     setLinks({})
     setPicks({})
@@ -185,7 +191,7 @@ export default function Invoice() {
     if (result.statement && accountId) return confirmStatement(result)
     if (card === null && linkedIdx.length > 0 && selected.size === 0) return
     const items = result.items
-      .map((it, i) => ({ ...it, category: categoryOf(i), externalId: idOf(i) }))
+      .map((it, i) => ({ ...it, category: categoryOf(i), externalId: idOf(i), shownName: nameOf(i), shownBank: bankNameOf(i) }))
       .filter((_, i) => selected.has(i))
     const toSort = items.filter((it) => it.category === null && kindOfItem(it) === 'expense').length
     // Com cartão, compra parcelada vira "em andamento": a parcela desta fatura (já no total lido)
@@ -205,11 +211,11 @@ export default function Invoice() {
             items: comuns.map((it) => ({
               // Estorno diminui a fatura e não é gasto nem receita
               kind: kindOfItem(it) === 'refund' ? ('adjustment' as const) : ('expense' as const),
-              name: it.name,
+              name: it.shownName,
               category: kindOfItem(it) === 'refund' ? null : it.category,
               amount: kindOfItem(it) === 'refund' ? -it.amount : it.amount,
               alreadyInInvoice: (!!card && isBefore(it) && counted === true) || undefined,
-              bankName: it.bankName,
+              bankName: it.shownBank,
               date: it.date,
               method: card ? { type: 'card', cardId: card.id } : { type: 'pix' },
               source: 'fatura',
@@ -217,7 +223,7 @@ export default function Invoice() {
             })),
             links: linkList(),
             ongoing: parceladas.map((it) => ({
-              name: it.name,
+              name: it.shownName,
               category: it.category,
               amount: it.amount,
               current: it.installment!.number,
@@ -252,18 +258,18 @@ export default function Invoice() {
       if (i in transfers) {
         // Entre as contas da pessoa: sai desta (gasto no extrato) ou entra nesta (entrada no extrato)
         const out = k !== 'income'
-        return { kind: 'transfer', name: it.name, category: null, amount: it.amount, date: it.date, method: { type: 'pix' }, accountId: out ? accountId : transfers[i], transferAccountId: out ? transfers[i] : accountId, source: 'fatura', externalId: idOf(i) }
+        return { kind: 'transfer', name: nameOf(i), category: null, amount: it.amount, date: it.date, method: { type: 'pix' }, accountId: out ? accountId : transfers[i], transferAccountId: out ? transfers[i] : accountId, source: 'fatura', externalId: idOf(i) }
       }
       const payCard = k === 'invoice_payment' ? payCardOf(i, it) : ''
       // Sem cartão cadastrado, o pagamento de fatura entra como gasto comum ("outros")
       if (k === 'invoice_payment' && payCard)
-        return { kind: 'invoice_payment', name: it.name, category: 'outros', amount: it.amount, date: it.date, method: { type: 'card', cardId: payCard }, accountId, source: 'fatura', externalId: idOf(i) }
+        return { kind: 'invoice_payment', name: nameOf(i), category: 'outros', amount: it.amount, date: it.date, method: { type: 'card', cardId: payCard }, accountId, source: 'fatura', externalId: idOf(i) }
       if (k === 'income')
-        return { kind: 'income', name: it.name, category: categoryOf(i) ?? 'receita_outros', amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
-      return { kind: 'expense', name: it.name, category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
+        return { kind: 'income', name: nameOf(i), category: categoryOf(i) ?? 'receita_outros', amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
+      return { kind: 'expense', name: nameOf(i), category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
     })
     // De antes do cadastro ou da conferência e a pessoa disse que já estavam no saldo: não somam de novo
-    const items = built.map((t, n) => ({ ...t, bankName: chosen[n].it.bankName, ...(counted === true && isBefore(chosen[n].it) ? { alreadyInBalance: true } : {}) }))
+    const items = built.map((t, n) => ({ ...t, bankName: bankNameOf(chosen[n].i), ...(counted === true && isBefore(chosen[n].it) ? { alreadyInBalance: true } : {}) }))
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
     const outflow = Math.round(items.filter((t) => t.kind !== 'income' && !(t.kind === 'transfer' && t.transferAccountId === accountId)).reduce((s, t) => s + t.amount, 0) * 100) / 100
     let rules = 0
@@ -402,21 +408,53 @@ export default function Invoice() {
     const key = ruleKey(found?.items[i].name ?? '')
     return state.categoryRules.some((r) => r.pattern === key && r.category === cats[i])
   }
-  /** Salva as regras marcadas depois da importação. Se uma falhar, os lançamentos já entraram. */
+  /** Nome que entra: o digitado agora, o de "sempre usar esse nome" marcado neste arquivo, o de uma regra, ou o do banco */
+  const renameRule = useMemo(() => renamer(state.categoryRules), [state.categoryRules])
+  const typedName = (i: number) => names[i]?.trim().replace(/\s+/g, ' ') || undefined
+  const alwaysNames = new Map<string, string>()
+  for (const i of alwaysName) {
+    const n = typedName(i)
+    if (selected.has(i) && n && n !== found?.items[i].name) alwaysNames.set(ruleKey(found!.items[i].name), n)
+  }
+  const autoName = (i: number) => {
+    const it = found?.items[i]
+    return it ? (alwaysNames.get(ruleKey(it.name)) ?? renameRule(it.name, it.bankName)) : undefined
+  }
+  const nameOf = (i: number) => typedName(i) ?? autoName(i) ?? found?.items[i].name ?? ''
+  /** Nome do banco guardado: o original quando o nome foi trocado (para bater com a fatura ou o extrato) */
+  const bankNameOf = (i: number) => {
+    const it = found?.items[i]
+    if (!it) return undefined
+    return it.bankName ?? (nameOf(i) !== it.name ? it.name : undefined)
+  }
+  /** Regra que já existe com esse nome: não precisa oferecer de novo */
+  const nameRuleExists = (i: number) => {
+    const key = ruleKey(found?.items[i].name ?? '')
+    return state.categoryRules.some((r) => r.pattern === key && r.renameTo === typedName(i))
+  }
+  /** Salva as regras marcadas depois da importação (categoria e nome do mesmo nome numa regra só). Se uma falhar, os lançamentos já entraram. */
   async function saveRules() {
     let saved = 0
-    for (const [pattern, category] of alwaysCats) {
+    for (const pattern of new Set([...alwaysCats.keys(), ...alwaysNames.keys()])) {
       const existing = state.categoryRules.find((r) => r.pattern === pattern)
+      const category = alwaysCats.get(pattern) ?? existing?.category ?? null
+      const renameTo = alwaysNames.get(pattern) ?? existing?.renameTo ?? null
       try {
-        const rule = await rulesApi.save(pattern, category, existing?.id)
+        const rule = await rulesApi.save({ pattern, category, renameTo }, existing?.id)
         dispatch({ type: 'saveRule', rule })
         saved++
       } catch {
-        // A regra pode ser criada depois, em "Sem categoria"
+        // A regra pode ser criada depois, numa próxima importação
       }
     }
     return saved
   }
+  /** Quantos outros itens do arquivo com o mesmo nome (sem números) seguem a escolha deste */
+  const sameKey = (i: number, follows: (j: number) => boolean) => {
+    const key = ruleKey(found?.items[i].name ?? '')
+    return found ? found.items.filter((x, j) => j !== i && ruleKey(x.name) === key && follows(j)).length : 0
+  }
+  const alsoHere = (n: number) => (n ? ` · ${n === 1 ? 'outro igual neste arquivo também' : `outros ${n} iguais neste arquivo também`}` : '')
   const rulesLabel = (n: number) => (n ? ` · ${n} ${n === 1 ? 'regra salva' : 'regras salvas'}` : '')
   // Grupos decididos uma vez, quando a leitura chega: classificar um item não o faz pular de lugar
   const groups = useMemo(() => {
@@ -754,7 +792,7 @@ export default function Invoice() {
                               <CategoryRowIcon category={category} name={it.name} size={17} />
                             )}
                           </span>
-                          <span className="min-w-0 flex-1 truncate font-sat text-[15px] font-medium text-white">{it.name}</span>
+                          <span className="min-w-0 flex-1 truncate font-sat text-[15px] font-medium text-white">{on ? nameOf(idx) : it.name}</span>
                           <span className={cx('font-sat text-[15px] font-medium whitespace-nowrap', k === 'income' || k === 'refund' ? 'text-esk-lime' : 'text-white')}>
                             {k === 'income' || k === 'refund' ? '+' : '−'} {privateMoney(brl(it.amount), hidden)}
                           </span>
@@ -836,6 +874,7 @@ export default function Invoice() {
                             </select>
                           )}
                           {idx in cats && <span className="font-sat text-[12px] text-esk-lime-soft">ajustado</span>}
+                          {on && !(idx in names) && autoName(idx) && <span className="font-sat text-[12px] text-esk-lime-soft">· renomeado</span>}
                           {fromAlways(idx) && <span className="font-sat text-[12px] text-esk-lime-soft">· sempre assim</span>}
                           {!(idx in cats) && !fromAlways(idx) && on && k === 'expense' && category !== null && found.guesses[idx].certainty === 'suggestion' && <span className="font-sat text-[12px] text-esk-lilac">· sugestão</span>}
                           <span className="font-sat text-[12px] text-esk-subtle">· {relativeDay(it.date, today())}</span>
@@ -846,14 +885,62 @@ export default function Invoice() {
                               {cardId && it.installment.number < it.installment.total ? ` · +${it.installment.total - it.installment.number} próximas` : ''}
                             </span>
                           )}
+                          {on && k !== 'invoice_payment' && !(idx in transfers) && !(idx in links) && !(idx in names) && (
+                            <button type="button" onClick={() => setNames((n) => ({ ...n, [idx]: nameOf(idx) }))} className="py-1 font-sat text-[12px] text-esk-subtle underline-offset-2 hover:text-white hover:underline">
+                              · Renomear
+                            </button>
+                          )}
                         </div>
-                        {it.bankName && <p className="truncate pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-subtle">No banco: {it.bankName}</p>}
+                        {(on ? bankNameOf(idx) : it.bankName) && <p className="truncate pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-subtle">No banco: {on ? bankNameOf(idx) : it.bankName}</p>}
+                        {on && idx in names && (
+                          <div className="flex flex-col pt-2 pl-[70px]">
+                            <div className="flex items-center gap-2">
+                              <input
+                                aria-label={`Novo nome de ${it.name}`}
+                                className="min-w-0 flex-1 rounded-[12px] bg-esk-elevated px-3 py-2 font-sat text-[14px] text-white outline-none ring-1 ring-esk-track focus:ring-esk-lime"
+                                value={names[idx]}
+                                maxLength={120}
+                                placeholder={it.name}
+                                onChange={(e) => setNames((n) => ({ ...n, [idx]: e.target.value }))}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNames((n) => Object.fromEntries(Object.entries(n).filter(([k2]) => Number(k2) !== idx)))
+                                  setAlwaysName((prev) => {
+                                    const next = new Set(prev)
+                                    next.delete(idx)
+                                    return next
+                                  })
+                                }}
+                                className="shrink-0 font-sat text-[12px] text-esk-subtle hover:text-white"
+                              >
+                                Desfazer
+                              </button>
+                            </div>
+                            {typedName(idx) && typedName(idx) !== it.name && !nameRuleExists(idx) && (
+                              <AlwaysToggle
+                                text="Sempre usar esse nome"
+                                on={alwaysName.has(idx)}
+                                note={`Nas próximas importações, “${it.name}” já entra como “${typedName(idx)}”. O nome do banco continua guardado${alsoHere(sameKey(idx, (j) => !(j in names) && alwaysNames.get(ruleKey(found.items[j].name)) !== undefined))}.`}
+                                onChange={(v) =>
+                                  setAlwaysName((prev) => {
+                                    const next = new Set(prev)
+                                    if (v) next.add(idx)
+                                    else next.delete(idx)
+                                    return next
+                                  })
+                                }
+                              />
+                            )}
+                          </div>
+                        )}
                         {why && <p className="pl-[70px] font-sat text-[12px] leading-[1.4] text-esk-lilac">{why}</p>}
                         {on && canAlways(idx) && !ruleExists(idx) && (
                           <AlwaysToggle
+                            text="Sempre classificar assim"
                             on={always.has(idx)}
-                            label={categoryMeta(state, cats[idx]!).label}
-                            same={found.items.filter((x, j) => j !== idx && fromAlways(j) !== undefined && ruleKey(x.name) === ruleKey(it.name)).length}
+                            note={`Nas próximas importações, esse nome já entra em ${categoryMeta(state, cats[idx]!).label}${alsoHere(sameKey(idx, (j) => fromAlways(j) !== undefined))}.`}
                             onChange={(v) =>
                               setAlways((prev) => {
                                 const next = new Set(prev)
@@ -1106,8 +1193,8 @@ function ColumnPicker({ table, onUse }: { table: CsvTable; onUse: (m: CsvMapping
   )
 }
 
-/** "Sempre classificar assim": a categoria escolhida vale para as próximas importações desse nome. */
-function AlwaysToggle({ on, label, same, onChange }: { on: boolean; label: string; same: number; onChange: (on: boolean) => void }) {
+/** "Sempre classificar assim" / "Sempre usar esse nome": vale para as próximas importações desse nome. */
+function AlwaysToggle({ text, on, note, onChange }: { text: string; on: boolean; note: string; onChange: (on: boolean) => void }) {
   return (
     <div className="flex flex-col gap-1 pt-2 pl-[70px]">
       <button
@@ -1121,14 +1208,9 @@ function AlwaysToggle({ on, label, same, onChange }: { on: boolean; label: strin
         )}
       >
         <span className={cx('grid size-[14px] place-items-center rounded-[4px]', on ? 'bg-esk-ink/15' : 'ring-1 ring-esk-subtle')}>{on && <Check size={11} strokeWidth={2.6} />}</span>
-        Sempre classificar assim
+        {text}
       </button>
-      {on && (
-        <p className="font-sat text-[12px] leading-[1.4] text-esk-subtle">
-          Nas próximas importações, esse nome já entra em {label}
-          {same > 0 ? ` · ${same === 1 ? 'outro igual neste arquivo também' : `outros ${same} iguais neste arquivo também`}` : ''}.
-        </p>
-      )}
+      {on && <p className="font-sat text-[12px] leading-[1.4] text-esk-subtle">{note}</p>}
     </div>
   )
 }

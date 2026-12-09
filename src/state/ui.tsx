@@ -66,6 +66,10 @@ export type SheetState =
   | { type: 'categories' }
   /** Create (no id) or edit/delete a custom category */
   | { type: 'category'; id?: string }
+  /** Regras de importação: nome do banco → categoria e/ou nome escolhido */
+  | { type: 'rules' }
+  /** Editar ou apagar uma regra */
+  | { type: 'rule'; id: string }
   /** An imported invoice: details, its expenses, undo */
   | { type: 'invoiceImport'; id: string }
   /** Okiva Plus upsell: opened from AI entry points while the account is in manual mode */

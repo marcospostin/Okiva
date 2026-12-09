@@ -330,7 +330,8 @@ function reducer(state: AppState, action: Action): AppState {
         customCategories: state.customCategories.filter((c) => c.id !== action.id),
         transactions: state.transactions.map((t) => (t.category === action.id && isExpense(t) ? { ...t, category: action.moveTo ?? null } : t)),
         recurrences: state.recurrences.map((r) => (r.category === action.id && r.kind === 'expense' ? { ...r, category: action.moveTo ?? 'outros' } : r)),
-        categoryRules: state.categoryRules.filter((r) => r.category !== action.id),
+        // Regra que também renomeia continua valendo para o nome
+        categoryRules: state.categoryRules.flatMap((r) => (r.category !== action.id ? [r] : r.renameTo ? [{ ...r, category: null }] : [])),
         budget: { ...state.budget, caps },
       }
     }
@@ -626,8 +627,8 @@ export function ruleFor(state: AppState, name: string): CategoryId | undefined {
   const key = normalizeLabel(name)
   if (!key) return undefined
   const short = ruleKey(name)
-  const rule = state.categoryRules.find((r) => r.pattern === short) ?? state.categoryRules.find((r) => r.pattern === key)
-  return rule && state.customCategories.some((c) => c.id === rule.category) ? rule.category : undefined
+  const rule = state.categoryRules.find((r) => r.category && r.pattern === short) ?? state.categoryRules.find((r) => r.category && r.pattern === key)
+  return rule?.category && state.customCategories.some((c) => c.id === rule.category) ? rule.category : undefined
 }
 
 /** Aviso do teto de uma categoria (padrão: ligado em 80%). */

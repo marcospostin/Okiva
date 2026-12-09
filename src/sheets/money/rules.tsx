@@ -278,7 +278,7 @@ export function CategorizeSheet({ close, id }: { close: () => void; id?: string 
       'save',
       async () => {
         await categoriesApi.recategorize(ids, category)
-        return remember ? await rulesApi.save(pattern, category, existingRule?.id) : null
+        return remember ? await rulesApi.save({ pattern, category, renameTo: existingRule?.renameTo }, existingRule?.id) : null
       },
       (rule) => {
         dispatch({ type: 'recategorize', ids, category })
