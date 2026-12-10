@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest'
+import { toFileItems } from './importFile'
+import { parsePdfText, piecesToLines } from './importPdf'
+
+const T = '2026-12-09'
+
+describe('PDF: texto da página em linhas', () => {
+  it('junta pedaços da mesma altura e separa colunas', () => {
+    const lines = piecesToLines([
+      { str: 'R$ 31,50', x: 400, y: 700, w: 40, h: 10 },
+      { str: '12 NOV', x: 20, y: 700, w: 30, h: 10 },
+      { str: 'Uber', x: 80, y: 700.5, w: 20, h: 10 },
+      { str: 'Trip', x: 102, y: 700, w: 18, h: 10 },
+      { str: 'Fatura', x: 20, y: 750, w: 30, h: 10 },
+    ])
+    expect(lines).toEqual(['Fatura', '12 NOV  Uber Trip  R$ 31,50'])
+  })
+})
+
+describe('PDF: linhas em lançamentos', () => {
+  const fatura = [
+    'Fatura do cartão',
+    'Data de vencimento: 15/12/2026',
+    'Total da fatura R$ 2.150,30',
+    'Data  Descrição  Valor',
+    '12 NOV  Uber Trip  R$ 31,50',
+    '28 NOV  Netflix.com  55,90',
+    '30 NOV  Amazon Prime US$ 3,99  R$ 19,90',
+    '02 DEZ  Geladeira Parcela 4/10  210,00',
+    '03 DEZ  Mercado Bom Preço  1.833,00',
+    '05 DEZ  Pagamento recebido  -R$ 900,00',
+    '06 DEZ  Estorno Loja X  − 45,00',
+    'Pagamento mínimo  R$ 322,00',
+    '07 DEZ  Linha estranha  sem valor',
+  ]
+
+  it('lê fatura: data sem ano pelo vencimento, valor, moeda de fora, total', () => {
+    const p = parsePdfText(fatura, T)
+    expect(p.source).toBe('card')
+    expect(p.lines.map((l) => [l.date, l.name, l.amount])).toEqual([
+      ['2026-11-12', 'Uber Trip', 31.5],
+      ['2026-11-28', 'Netflix.com', 55.9],
+      ['2026-11-30', 'Amazon Prime', 19.9],
+      ['2026-12-02', 'Geladeira Parcela 4/10', 210],
+      ['2026-12-03', 'Mercado Bom Preço', 1833],
+      ['2026-12-05', 'Pagamento recebido', -900],
+      ['2026-12-06', 'Estorno Loja X', -45],
+    ])
+    expect(p.bankBalance).toEqual({ amount: -2150.3, date: '2026-12-15' })
+    expect(p.unread).toBe(1)
+  })
+
+  it('vira lançamentos com parcela, pagamento de fora e estorno', () => {
+    const r = toFileItems(parsePdfText(fatura, T), 'card', T)
+    expect(r.payments).toHaveLength(1)
+    expect(r.items.find((i) => i.kind === 'refund')?.amount).toBe(45)
+    expect(r.items.find((i) => i.installment)?.installment).toEqual({ number: 4, total: 10 })
+    expect(r.items.filter((i) => i.kind === 'expense')).toHaveLength(5)
+  })
+
+  it('fatura de janeiro com compras de dezembro fica no ano anterior', () => {
+    const p = parsePdfText(['Fatura', 'Vencimento 10 JAN 2027', '20 DEZ  Loja  10,00', '05/01  Outra  5,00'], T)
+    expect(p.lines.map((l) => l.date)).toEqual(['2026-12-20', '2027-01-05'])
+  })
+
+  it('extrato com coluna de saldo usa o valor, não o saldo', () => {
+    const p = parsePdfText(['Extrato da conta', 'Data  Histórico  Valor  Saldo', '01/12/2026  Saldo anterior  1.000,00', '02/12/2026  Pix enviado Maria  -50,00  950,00', '03/12/2026  Salário ACME  3.000,00  3.950,00'], T)
+    expect(p.source).toBe('account')
+    expect(p.lines.map((l) => [l.name, l.amount])).toEqual([
+      ['Pix enviado Maria', -50],
+      ['Salário ACME', 3000],
+    ])
+  })
+
+  it('extrato com a data só no começo do dia', () => {
+    const p = parsePdfText(['Extrato', 'Saldo do dia 100,00', '04 DEZ 2026  Total de saídas  - 80,00', 'Compra no débito  Padaria  - 30,00', 'Transferência enviada  João  - 50,00', 'Página 1 de 2'], T)
+    expect(p.lines.map((l) => [l.date, l.name, l.amount])).toEqual([
+      ['2026-12-04', 'Compra no débito Padaria', -30],
+      ['2026-12-04', 'Transferência enviada João', -50],
+    ])
+  })
+
+  it('valor sem ponto de milhar e D/C no fim', () => {
+    const p = parsePdfText(['Extrato', '01/12/2026  Aluguel  1500,00 D', '02/12/2026  Reembolso  20,00 C'], T)
+    expect(p.lines.map((l) => l.amount)).toEqual([-1500, 20])
+  })
+})

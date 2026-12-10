@@ -13,7 +13,7 @@ const config = JSON.parse(await readFile(join(project, 'vercel.json'), 'utf8'))
 const headers = Object.fromEntries(config.headers.flatMap((h) => h.headers.map((x) => [x.key, x.value])))
 // HSTS não faz sentido em http://localhost
 delete headers['Strict-Transport-Security']
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.txt': 'text/plain', '.ico': 'image/x-icon' }
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.txt': 'text/plain', '.ico': 'image/x-icon' }
 
 createServer(async (req, res) => {
   const path = normalize(decodeURIComponent((req.url ?? '/').split('?')[0])).replace(/^(\.\.[/\\])+/, '')

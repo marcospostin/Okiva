@@ -7,6 +7,7 @@ import { ActionRow, Chip, CountUp, cx, FeatureCard, LinkButton, ListPanel, ListR
 import { today } from '../data/mock'
 import { brl, brlShort, longDate, privateMoney, relativeDay, toISO, uid } from '../lib/format'
 import { decodeText, ImportFileError, parseCsv, parseOfx, readCsvTable, rememberedMapping, rememberMapping, sampleOfx, toFileItems, type CsvMapping, type CsvTable, type FileItem, type FileReading, type ParsedFile } from '../lib/importFile'
+import { parsePdfText, pdfLines, PdfPasswordError } from '../lib/importPdf'
 import { categoryGuesser, isOwnName, matchItems, mixedBrand, renamer, ruleKey, type CategoryGuess, type Match } from '../lib/importMatch'
 import { accountEffect, INCOME_SOURCES, isIncomeSource, kindOf, round2 } from '../lib/ledger'
 import { invoiceFileKind, readInvoice, withInstallments, type InvoiceFileKind, type InvoiceItem, type InvoiceResult } from '../services/ai'
@@ -32,6 +33,8 @@ type Phase =
   | { name: 'pick' }
   | { name: 'reading'; file: File; progress: number }
   | { name: 'columns'; file: File; table: CsvTable }
+  /** PDF com senha: a senha só abre o arquivo aqui, não é guardada nem enviada */
+  | { name: 'password'; file: File; wrong: boolean }
   | { name: 'found'; result: Found }
 
 type Group = 'need' | 'new' | 'have'
@@ -40,7 +43,9 @@ const FIRST = 8
 
 const MAX_MB = 20
 /** OFX primeiro: é o formato que traz os dados exatos do banco. */
-const FILE_ACCEPT = USE_AI_MOCK ? '.ofx,.qfx,.csv,application/x-ofx,text/csv' : '.ofx,.qfx,.csv,.pdf,application/x-ofx,text/csv,application/pdf'
+const FILE_ACCEPT = '.ofx,.qfx,.csv,.pdf,application/x-ofx,text/csv,application/pdf'
+/** PDF com texto é lido no aparelho, mas não traz o código de cada lançamento como o OFX */
+const PDF_WARNING = 'Lido do PDF: confira datas e valores antes de confirmar.'
 const KIND_LABEL: Record<InvoiceFileKind, string> = { ofx: 'OFX', csv: 'CSV', pdf: 'PDF', photo: 'Foto' }
 const kindOfItem = (it: InvoiceItem) => it.kind ?? 'expense'
 /** Opção da lista de categorias que transforma o lançamento em transferência entre contas */
@@ -58,7 +63,46 @@ export default function Invoice() {
   const [counted, setCounted] = useState<boolean | null>(null)
   /** Category corrections made by the person before confirming (null = deixar sem categoria) */
   const [cats, setCats] = useState<Record<number, CategoryId | null>>({})
-  /** "Sempre classificar assim": itens cuja categoria escolhida vira regra para esse nome */
+  /** Senha do PDF: usada só para abrir o arquivo no aparelho. Não é guardada nem enviada. */
+function PdfPassword({ wrong, onUse }: { wrong: boolean; onUse: (password: string) => void }) {
+  const [value, setValue] = useState('')
+  return (
+    <form
+      className="mt-4 flex flex-col gap-4 rounded-[26px] bg-esk-surface p-5"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (value) onUse(value)
+      }}
+    >
+      <p className="font-sat text-[15px] leading-[1.4] text-white">
+        Esse PDF tem senha. Muitos bancos usam parte do CPF; confira no e-mail ou no app do banco. A senha só abre o arquivo aqui no seu aparelho: o Okiva não guarda nem envia.
+      </p>
+      <label className="flex flex-col gap-1 font-sat text-[13px] text-esk-subtle">
+        Senha do PDF
+        <input
+          type="password"
+          autoComplete="off"
+          autoFocus
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          aria-invalid={wrong || undefined}
+          aria-describedby={wrong ? 'pdf-pass-error' : undefined}
+          className="rounded-[14px] bg-esk-elevated px-4 py-3 font-sat text-[15px] text-white outline-none ring-1 ring-esk-track focus:ring-esk-lime"
+        />
+      </label>
+      {wrong && (
+        <p id="pdf-pass-error" role="alert" className="font-sat text-[14px] text-esk-lilac">
+          Senha incorreta. Confira e tente de novo.
+        </p>
+      )}
+      <PrimaryButton type="submit" disabled={!value}>
+        Abrir PDF
+      </PrimaryButton>
+    </form>
+  )
+}
+
+/** "Sempre classificar assim": itens cuja categoria escolhida vira regra para esse nome */
   const [always, setAlways] = useState<Set<number>>(new Set())
   /** Nome escolhido pela pessoa na importação (o do banco fica em "No banco") */
   const [names, setNames] = useState<Record<number, string>>({})
@@ -105,7 +149,7 @@ export default function Invoice() {
   async function start(file: File | undefined) {
     if (!file) return
     const type = invoiceFileKind(file)
-    if (!type) return setError(USE_AI_MOCK ? 'Envie um arquivo OFX ou CSV do seu banco.' : 'Envie um arquivo OFX, CSV ou PDF, ou uma foto (JPG, PNG, HEIC).')
+    if (!type || (USE_AI_MOCK && type === 'photo')) return setError(USE_AI_MOCK ? 'Envie um arquivo OFX, CSV ou PDF do seu banco.' : 'Envie um arquivo OFX, CSV ou PDF, ou uma foto (JPG, PNG, HEIC).')
     if (file.size > MAX_MB * 1024 * 1024) return setError(`O arquivo passa de ${MAX_MB} MB.`)
     setError(null)
     abort.current?.abort()
@@ -123,6 +167,7 @@ export default function Invoice() {
         if (map) return finish(file, parseCsv(table, map, todayISO()))
         return setPhase({ name: 'columns', file, table })
       }
+      if (type === 'pdf') return await readPdf(file, ctrl.signal)
       const raw = await readInvoice(file, (progress) => setPhase({ name: 'reading', file, progress }), ctrl.signal, destType)
       const items = withInstallments(raw.items).map(
         (it, i): FileItem => ({ ...it, fileDate: it.date, externalId: `ia:${it.date}:${Math.round(it.amount * 100)}:${it.name.slice(0, 60)}:${raw.items.slice(0, i).filter((x) => x.date === it.date && x.amount === it.amount && x.name === it.name).length + 1}` }),
@@ -133,14 +178,47 @@ export default function Invoice() {
     }
   }
 
+  /** PDF com texto: lido aqui mesmo, como o OFX. A senha, se houver, só abre o arquivo. */
+  async function readPdf(file: File, signal: AbortSignal, password?: string) {
+    try {
+      const lines = await pdfLines(await file.arrayBuffer(), password)
+      if (signal.aborted) return
+      const parsed = parsePdfText(lines, todayISO())
+      if (parsed.lines.length === 0) throw new ImportFileError('Não encontramos lançamentos nesse PDF. O formato desse banco ainda não é lido; use o arquivo OFX ou CSV.')
+      finish(file, parsed, PDF_WARNING)
+    } catch (e) {
+      if (signal.aborted) return
+      if (e instanceof PdfPasswordError) {
+        setError(null)
+        return setPhase({ name: 'password', file, wrong: e.wrong })
+      }
+      throw e
+    }
+  }
+
+  async function unlockPdf(password: string) {
+    if (phase.name !== 'password') return
+    const file = phase.file
+    abort.current?.abort()
+    const ctrl = new AbortController()
+    abort.current = ctrl
+    setPhase({ name: 'reading', file, progress: 0 })
+    try {
+      await readPdf(file, ctrl.signal, password)
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') fail(e)
+    }
+  }
+
   function fail(e: unknown) {
     setError(e instanceof ImportFileError ? e.message : errorMessage(e, 'Não conseguimos ler esse arquivo. Tente exportar de novo no banco.'))
     setPhase({ name: 'pick' })
   }
 
-  function finish(file: File, parsed: ParsedFile) {
+  function finish(file: File, parsed: ParsedFile, note?: string) {
     const reading = toFileItems(parsed, destType, todayISO())
-    show({ fileName: file.name.slice(0, 200), kind: invoiceFileKind(file) ?? 'ofx', dueInDays: 0, statement: destType === 'account', ...reading })
+    const warning = [reading.warning, note].filter(Boolean).join(' ') || undefined
+    show({ fileName: file.name.slice(0, 200), kind: invoiceFileKind(file) ?? 'ofx', dueInDays: 0, statement: destType === 'account', ...reading, warning })
   }
 
   /** Compara com o que já está no Okiva e abre a revisão */
@@ -470,8 +548,9 @@ export default function Invoice() {
   /** Transferências marcadas sem a outra conta escolhida: não dá para confirmar */
   const transfersMissing = [...selected].filter((i) => transfers[i] === '').length
   const progress = phase.name === 'reading' ? phase.progress : found ? 100 : 0
-  const fileName = phase.name === 'reading' || phase.name === 'columns' ? phase.file.name : found?.fileName
-  const kind = KIND_LABEL[(phase.name === 'reading' || phase.name === 'columns' ? invoiceFileKind(phase.file) : found?.kind) ?? 'pdf']
+  const withFile = phase.name === 'reading' || phase.name === 'columns' || phase.name === 'password' ? phase.file : null
+  const fileName = withFile ? withFile.name : found?.fileName
+  const kind = KIND_LABEL[(withFile ? invoiceFileKind(withFile) : found?.kind) ?? 'pdf']
   const selectedItems = found ? found.items.filter((_, i) => selected.has(i)) : []
   const signed = (it: InvoiceItem) => (kindOfItem(it) === 'income' || kindOfItem(it) === 'refund' ? it.amount : -it.amount)
   const statement = !!found?.statement
@@ -507,13 +586,13 @@ export default function Invoice() {
         <div className="grid grid-cols-1 gap-x-12 wide:grid-cols-2 md:pt-4 lg:gap-x-16">
           <div className="flex flex-col">
             <DemoNotice className="mt-6">
-              OFX e CSV já são lidos de verdade, no seu aparelho. PDF e foto vão precisar da IA e ainda não funcionam.
+              OFX, CSV e PDF com texto já são lidos de verdade, no seu aparelho. Foto e PDF escaneado vão precisar da IA e ainda não funcionam.
             </DemoNotice>
             <div className="pt-6">
               {phase.name === 'pick' ? (
                 <FeatureCard>
                   <div className="flex items-center justify-between font-sat text-[15px] font-medium">
-                    <span>{USE_AI_MOCK ? 'OFX ou CSV' : 'OFX, CSV, PDF ou foto'}</span>
+                    <span>{USE_AI_MOCK ? 'OFX, CSV ou PDF' : 'OFX, CSV, PDF ou foto'}</span>
                     <span>Okiva Plus</span>
                   </div>
                   <div>
@@ -531,7 +610,7 @@ export default function Invoice() {
                   <div>
                     <p className="truncate font-sat text-[15px] font-medium">{fileName}</p>
                     <p key={found ? 'done' : 'reading'} className="animate-rise pt-[6px] font-sat text-[34px] leading-[34px] font-medium tracking-[-1.36px]">
-                      {phase.name === 'columns' ? 'Quase lá' : found ? (statement ? 'Extrato lido' : 'Fatura lida') : (
+                      {phase.name === 'columns' ? 'Quase lá' : phase.name === 'password' ? 'PDF com senha' : found ? (statement ? 'Extrato lido' : 'Fatura lida') : (
                         <>
                           Lendo {reads === 'extrato' ? 'seu extrato' : 'sua fatura'}
                           <span className="animate-caret">…</span>
@@ -596,7 +675,7 @@ export default function Invoice() {
                         })()}
                   </span>
                 </span>
-                {(phase.name === 'found' || phase.name === 'columns') && (
+                {(phase.name === 'found' || phase.name === 'columns' || phase.name === 'password') && (
                   <LinkButton onClick={() => setPhase({ name: 'pick' })}>Trocar</LinkButton>
                 )}
               </p>
@@ -616,6 +695,7 @@ export default function Invoice() {
               )}
             </div>
             {phase.name === 'columns' && <ColumnPicker table={phase.table} onUse={useColumns} />}
+            {phase.name === 'password' && <PdfPassword key={String(phase.wrong)} wrong={phase.wrong} onUse={unlockPdf} />}
             {phase.name === 'pick' && (
               <div className="mt-4 flex items-start gap-3 rounded-[20px] bg-esk-surface px-4 py-[14px] ring-1 ring-esk-track">
                 <Lightbulb size={20} strokeWidth={1.8} className="mt-[1px] shrink-0 text-esk-lime" aria-hidden />
