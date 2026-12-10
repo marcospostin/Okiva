@@ -341,7 +341,7 @@ export interface FileReading {
 }
 
 const PAYMENT = /pag(amento|to|\.)?\b.*(fatura|cart[aã]o)|fatura.*(paga|cart[aã]o)|d[eé]b(ito)?\.? aut.*(fatura|cart[aã]o)/i
-const CARD_PAYMENT = /pagamento (recebido|efetuado|on ?line|de fatura|da fatura|fatura|deb|d[eé]b|com saldo)|^pagamento$|inclus[aã]o de pagamento|obrigad[oa] pelo pagamento|pgto|d[eé]b(ito)?\.? (aut|em conta)/i
+const CARD_PAYMENT = /pagamento (recebido|efetuado|on ?line|de fatura|da fatura|fatura|deb|d[eé]b|com saldo)|^pagamento$|^pagamento em \d|inclus[aã]o de pagamento|obrigad[oa] pelo pagamento|pgto|d[eé]b(ito)?\.? (aut|em conta)/i
 const REFUND = /estorno|cancel|devolu|reembolso|cashback|desconto|ajuste a cr[eé]dito|cr[eé]dito de/i
 const OWN = /aplica[cç][aã]o|\bresgate|caixinha|cofrinho|porquinho|mesma titularidade|entre contas|guardad[oa]|dinheiro reservado|\brdb\b|\bcdb\b/i
 const YIELD = /rendimento|rend\b|juros (sobre|de) (saldo|capital)|remunera[cç][aã]o/i

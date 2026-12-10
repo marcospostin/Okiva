@@ -102,7 +102,16 @@ const DATE_START = /^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}|\d{2}))?(?![\d,])|^(\
 const MONEY = /(?:[-−+]\s?)?(?:R\$\s?)?[-−]?(?<![\d.,])(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}(?![\d,])(?:\s?[DC](?![a-z])|-)?/gi
 /** Valor em outra moeda (compra internacional): não é o valor em reais */
 const FOREIGN = /(?:US\$|U\$|USD|EUR|€|£)\s?[\d.,]+/gi
-const NOT_ENTRY = /^(saldo|total|subtotal|valor total|valor da fatura|pagamento m[ií]nimo|limite|encargos|juros|iof|cet\b|taxa de juros|parcelamento da fatura|lan[cç]amentos|data\b|descri[cç][aã]o)/i
+const NOT_ENTRY = /^(saldo|total|subtotal|valor total|valor da fatura|pagamento m[ií]nimo|limite|parcelamento da fatura|lan[cç]amentos|data\b|descri[cç][aã]o)/i
+/** Linhas de resumo sem data ("IOF de compras internacionais", "Juros"). Com data na linha, é cobrança de verdade. */
+const SUMMARY = /^(encargos|juros|iof|cet\b|taxa de juros)/i
+/** Cabeçalho de período ("01 DE NOVEMBRO DE 2026 a 30 DE NOVEMBRO DE 2026"): não é data de lançamento */
+const PERIOD_REST = /^\s*(?:a|at[eé]|-|–)\s*\d{1,2}(?:[/.-]\d{1,2}|\s*(?:de\s+)?(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez))/i
+/** Começo de seção no extrato sem sinal nos valores (Nubank: "Total de entradas", "Total de saídas") */
+const SECTION_IN = /^(?:total de )?(?:entradas|cr[eé]ditos|recebimentos)\b/i
+const SECTION_OUT = /^(?:total de )?(?:sa[ií]das|d[eé]bitos)\b/i
+/** Final do cartão antes do nome ("•••• 1234 LOJA") */
+const CARD_DIGITS = /^\s*(?:[•*.xX]{2,}\s?\d{4}|final\s+\d{4})\s+/
 
 function isoDate(day: number, month: number, year: number | null, ref: string): string | null {
   if (year !== null) {
@@ -157,23 +166,30 @@ export function parsePdfText(lines: string[], today: string): ParsedFile {
   let unread = 0
   /** Uns bancos escrevem a data uma vez e listam os lançamentos do dia embaixo */
   let carried: string | null = null
+  /** Sinal da seção atual do extrato (+1 entradas, -1 saídas), para valores escritos sem sinal */
+  let section = 0
 
   for (const raw of lines) {
-    const line = raw.replace(/\s+/g, ' ').trim()
+    // Espaço duplo fica: separa colunas, e um "-" solto antes dele não é sinal do valor
+    const line = raw.replace(/\s{2,}/g, '  ').replace(/[ \t]/g, ' ').trim()
     const m = line.match(DATE_START)
     let date: string | null = null
     let rest = line
     if (m) {
-      date = readDate(m, ref)
       rest = line.slice(m[0].length)
+      if (PERIOD_REST.test(rest)) continue
+      date = readDate(m, ref)
       if (date) carried = date
     }
     rest = rest.replace(FOREIGN, ' ')
+    const head = rest.replace(/\s+/g, ' ').trim()
+    if (!isCard && SECTION_IN.test(head)) section = 1
+    else if (!isCard && SECTION_OUT.test(head)) section = -1
     const money = [...rest.matchAll(MONEY)]
     if (money.length === 0) {
       // Linha com data e texto, mas sem valor que deu para entender: conta como não lida
       const words = rest.trim()
-      if (m && !NOT_ENTRY.test(words) && (words.match(/\p{L}/gu) ?? []).length >= 3) unread++
+      if (m && !NOT_ENTRY.test(words) && !SECTION_IN.test(head) && !SECTION_OUT.test(head) && (words.match(/\p{L}/gu) ?? []).length >= 3) unread++
       continue
     }
     const pick = saldoColumn && money.length >= 2 ? money[money.length - 2] : money[money.length - 1]
@@ -181,14 +197,17 @@ export function parsePdfText(lines: string[], today: string): ParsedFile {
       .slice(0, pick.index)
       .replace(/R\$\s*$/i, '')
       .replace(/\s+/g, ' ')
+      .replace(CARD_DIGITS, '')
       .replace(/^[\s\-–|•·]+|[\s\-–|•·]+$/g, '')
-    if (NOT_ENTRY.test(name)) continue
+    if (NOT_ENTRY.test(name) || (!m && SUMMARY.test(name))) continue
     if (!m) {
       // Sem data na linha: só vale embaixo de uma data e com um nome de verdade
       if (isCard || !carried || (name.match(/\p{L}/gu) ?? []).length < 3) continue
       date = carried
     }
-    const amount = parseAmount(pick[0])
+    let amount = parseAmount(pick[0])
+    // Valor sem sinal num extrato dividido em entradas e saídas: o sinal vem da seção
+    if (amount !== null && section && !/[-−+]|[DC]$/i.test(pick[0].trim())) amount = Math.abs(amount) * section
     if (!date || amount === null || !name) {
       unread++
       continue

@@ -84,4 +84,57 @@ describe('PDF: linhas em lançamentos', () => {
     const p = parsePdfText(['Extrato', '01/12/2026  Aluguel  1500,00 D', '02/12/2026  Reembolso  20,00 C'], T)
     expect(p.lines.map((l) => l.amount)).toEqual([-1500, 20])
   })
+
+  it('extrato dividido em entradas e saídas, com valores sem sinal', () => {
+    const p = parsePdfText(
+      [
+        'Extrato',
+        '01 DE DEZEMBRO DE 2026 a 31 DE DEZEMBRO DE 2026  VALORES EM R$',
+        'Saldo inicial  500,00',
+        '03 DEZ 2026  Total de entradas  + 1.200,00',
+        'Transferência recebida pelo Pix  Empresa Teste - 12.345.678/0001-  1.200,00',
+        '90 - Banco Teste (0001) Agência: 1 Conta: 1234-5',
+        'Total de saídas  - 70,00',
+        'Compra no débito  Padaria Exemplo  20,00',
+        'Transferência enviada pelo Pix  Loja Teste - 12.345.678/0001-90 -  50,00',
+        '01 DE DEZEMBRO DE 2026 a 31 DE DEZEMBRO DE 2026  VALORES EM R$',
+        'Compra no débito  Farmácia Exemplo  15,00',
+        '05 DEZ 2026  Total de saídas  - 9,90',
+        'Compra no débito  Café Teste  9,90',
+      ],
+      T,
+    )
+    expect(p.source).toBe('account')
+    expect(p.unread).toBe(0)
+    expect(p.lines.map((l) => [l.date, l.amount])).toEqual([
+      ['2026-12-03', 1200],
+      ['2026-12-03', -20],
+      ['2026-12-03', -50],
+      ['2026-12-03', -15],
+      ['2026-12-05', -9.9],
+    ])
+  })
+
+  it('fatura: IOF com data entra, final do cartão sai do nome, "Pagamento em" é pagamento', () => {
+    const p = parsePdfText(
+      [
+        'FATURA 15 DEZ 2026',
+        'Data de vencimento: 15 DEZ 2026',
+        'IOF de compras internacionais  R$ 4,29',
+        'Total a pagar  R$ 134,19',
+        '22 NOV  •••• 1234  Loja Exterior  R$ 99,90',
+        'USD 18.00 = BRL 99.90',
+        '22 NOV  IOF de "Loja Exterior"  R$ 4,29',
+        '25 NOV  •••• 1234  Curso Teste - Parcela 2/5  R$ 30,00',
+        '20 NOV  Pagamento em 20 NOV  −R$ 500,00',
+      ],
+      T,
+    )
+    expect(p.lines.map((l) => l.name)).toEqual(['Loja Exterior', 'IOF de "Loja Exterior"', 'Curso Teste - Parcela 2/5', 'Pagamento em 20 NOV'])
+    const r = toFileItems(p, 'card', T)
+    expect(r.payments).toHaveLength(1)
+    expect(r.items.map((i) => i.amount)).toEqual([99.9, 4.29, 30])
+    expect(r.items[2].installment).toEqual({ number: 2, total: 5 })
+    expect(r.total).toBe(134.19)
+  })
 })
