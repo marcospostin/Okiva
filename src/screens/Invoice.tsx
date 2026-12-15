@@ -63,46 +63,7 @@ export default function Invoice() {
   const [counted, setCounted] = useState<boolean | null>(null)
   /** Category corrections made by the person before confirming (null = deixar sem categoria) */
   const [cats, setCats] = useState<Record<number, CategoryId | null>>({})
-  /** Senha do PDF: usada só para abrir o arquivo no aparelho. Não é guardada nem enviada. */
-function PdfPassword({ wrong, onUse }: { wrong: boolean; onUse: (password: string) => void }) {
-  const [value, setValue] = useState('')
-  return (
-    <form
-      className="mt-4 flex flex-col gap-4 rounded-[26px] bg-esk-surface p-5"
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (value) onUse(value)
-      }}
-    >
-      <p className="font-sat text-[15px] leading-[1.4] text-white">
-        Esse PDF tem senha. Muitos bancos usam parte do CPF; confira no e-mail ou no app do banco. A senha só abre o arquivo aqui no seu aparelho: o Okiva não guarda nem envia.
-      </p>
-      <label className="flex flex-col gap-1 font-sat text-[13px] text-esk-subtle">
-        Senha do PDF
-        <input
-          type="password"
-          autoComplete="off"
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          aria-invalid={wrong || undefined}
-          aria-describedby={wrong ? 'pdf-pass-error' : undefined}
-          className="rounded-[14px] bg-esk-elevated px-4 py-3 font-sat text-[15px] text-white outline-none ring-1 ring-esk-track focus:ring-esk-lime"
-        />
-      </label>
-      {wrong && (
-        <p id="pdf-pass-error" role="alert" className="font-sat text-[14px] text-esk-lilac">
-          Senha incorreta. Confira e tente de novo.
-        </p>
-      )}
-      <PrimaryButton type="submit" disabled={!value}>
-        Abrir PDF
-      </PrimaryButton>
-    </form>
-  )
-}
-
-/** "Sempre classificar assim": itens cuja categoria escolhida vira regra para esse nome */
+  /** "Sempre classificar assim": itens cuja categoria escolhida vira regra para esse nome */
   const [always, setAlways] = useState<Set<number>>(new Set())
   /** Nome escolhido pela pessoa na importação (o do banco fica em "No banco") */
   const [names, setNames] = useState<Record<number, string>>({})
@@ -1292,5 +1253,48 @@ function AlwaysToggle({ text, on, note, onChange }: { text: string; on: boolean;
       </button>
       {on && <p className="font-sat text-[12px] leading-[1.4] text-esk-subtle">{note}</p>}
     </div>
+  )
+}
+
+/** Senha do PDF: usada só para abrir o arquivo no aparelho. Não é guardada nem enviada. */
+function PdfPassword({ wrong, onUse }: { wrong: boolean; onUse: (password: string) => void }) {
+  const [value, setValue] = useState('')
+  return (
+    <form
+      className="mt-4 flex flex-col gap-4 rounded-[26px] bg-esk-surface p-5"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (value) onUse(value)
+      }}
+    >
+      <p className="font-sat text-[15px] leading-[1.4] text-white">
+        Esse PDF tem senha. Muitos bancos usam parte do CPF; confira no e-mail ou no app do banco. A senha só abre o arquivo aqui no seu aparelho: o Okiva não guarda nem envia.
+      </p>
+      <label className="flex flex-col gap-1 font-sat text-[13px] text-esk-subtle">
+        Senha do PDF
+        <input
+          type="password"
+          name="pdf-password"
+          // Não é senha do Okiva: evita que o navegador ofereça salvar ou sugerir no login
+          autoComplete="one-time-code"
+          data-1p-ignore
+          data-lpignore="true"
+          autoFocus
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          aria-invalid={wrong || undefined}
+          aria-describedby={wrong ? 'pdf-pass-error' : undefined}
+          className="rounded-[14px] bg-esk-elevated px-4 py-3 font-sat text-[15px] text-white outline-none ring-1 ring-esk-track focus:ring-esk-lime"
+        />
+      </label>
+      {wrong && (
+        <p id="pdf-pass-error" role="alert" className="font-sat text-[14px] text-esk-lilac">
+          Senha incorreta. Confira e tente de novo.
+        </p>
+      )}
+      <PrimaryButton type="submit" disabled={!value}>
+        Abrir PDF
+      </PrimaryButton>
+    </form>
   )
 }
