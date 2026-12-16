@@ -7,7 +7,7 @@
  */
 import { isValidDate } from './format'
 import { addMonths } from './ledger'
-import { ImportFileError, parseAmount, type ParsedFile, type RawLine } from './importFile'
+import { ImportFileError, parseAmount, SUMMARY_LINE, type ParsedFile, type RawLine } from './importFile'
 
 /** PDF com senha: a pessoa digita e a senha só abre o arquivo aqui (não é guardada nem enviada). */
 export class PdfPasswordError extends Error {
@@ -102,7 +102,8 @@ const DATE_START = /^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}|\d{2}))?(?![\d,])|^(\
 const MONEY = /(?:[-−+]\s?)?(?:R\$\s?)?[-−]?(?<![\d.,])(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}(?![\d,])(?:\s?[DC](?![a-z])|-)?/gi
 /** Valor em outra moeda (compra internacional): não é o valor em reais */
 const FOREIGN = /(?:US\$|U\$|USD|EUR|€|£)\s?[\d.,]+/gi
-const NOT_ENTRY = /^(saldo|total|subtotal|valor total|valor da fatura|pagamento m[ií]nimo|limite|parcelamento da fatura|lan[cç]amentos|data\b|descri[cç][aã]o)/i
+/** Resumo do banco ou cabeçalho de coluna: não é lançamento */
+const NOT_ENTRY = { test: (s: string) => SUMMARY_LINE.test(s) || /^(lan[cç]amentos|data|descri[cç][aã]o|hist[oó]rico)\b/i.test(s) }
 /** Linhas de resumo sem data ("IOF de compras internacionais", "Juros"). Com data na linha, é cobrança de verdade. */
 const SUMMARY = /^(encargos|juros|iof|cet\b|taxa de juros)/i
 /** Cabeçalho de período ("01 DE NOVEMBRO DE 2026 a 30 DE NOVEMBRO DE 2026"): não é data de lançamento */
@@ -161,7 +162,11 @@ export function parsePdfText(lines: string[], today: string): ParsedFile {
   const due = isCard ? dueDate(text, today) : null
   const ref = due ?? today
   // Extrato com coluna de saldo ao lado do valor
-  const saldoColumn = lines.some((l) => /\bvalor\b/.test(fold(l)) && /\bsaldo\b/.test(fold(l)) && !DATE_START.test(l.trim()))
+  const header = (l: string) => !DATE_START.test(l.trim())
+  const saldoColumn = lines.some((l) => header(l) && /\bsaldos?\b/.test(fold(l)) && /\bvalor\b|\bdebito|\bcredito/.test(fold(l)))
+  /** Colunas separadas de débito e crédito: o valor vem sem sinal e só a coluna diz se entrou ou saiu */
+  const splitColumns = !isCard && lines.some((l) => header(l) && /\bdebitos?\b/.test(fold(l)) && /\bcreditos?\b/.test(fold(l)))
+  let signed = 0
   const out: RawLine[] = []
   let unread = 0
   /** Uns bancos escrevem a data uma vez e listam os lançamentos do dia embaixo */
@@ -206,6 +211,7 @@ export function parsePdfText(lines: string[], today: string): ParsedFile {
       date = carried
     }
     let amount = parseAmount(pick[0])
+    if (section || /[-−+(]|[DC]$/i.test(pick[0].trim())) signed++
     // Valor sem sinal num extrato dividido em entradas e saídas: o sinal vem da seção
     if (amount !== null && section && !/[-−+]|[DC]$/i.test(pick[0].trim())) amount = Math.abs(amount) * section
     if (!date || amount === null || !name) {
@@ -216,6 +222,10 @@ export function parsePdfText(lines: string[], today: string): ParsedFile {
     out.push({ date, name: name.slice(0, 200), amount })
   }
 
+  // Sem sinal nem seção, num extrato de colunas débito/crédito: não dá para saber o que entrou e o que saiu
+  if (splitColumns && out.length > 0 && signed === 0) {
+    throw new ImportFileError('Nesse PDF não dá para saber o que é entrada e o que é saída. Use o arquivo OFX ou CSV do banco.')
+  }
   const total = isCard ? invoiceTotal(lines) : null
   return {
     source: isCard ? 'card' : isAccount ? 'account' : null,

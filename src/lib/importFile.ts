@@ -38,6 +38,12 @@ export interface BankBalance {
 export class ImportFileError extends Error {}
 
 export const MAX_LINES = 2000
+
+/**
+ * Linha de resumo do banco ("Saldo anterior", "Total da fatura", "Limite disponível"), não lançamento.
+ * Palavra inteira e frases conhecidas: "TotalPass", "Total Express" e "Limite Fitness" são lojas.
+ */
+export const SUMMARY_LINE = /^(?:saldos?\b|subtotal\b|total(?=\s*$|\s*[:-]|\s+(?:d[aeo]s?|a pagar|geral|desta|deste|no|na|em|parcial|r\$)(?![\p{L}])|\s*r\$|\s*[-−+]?\s*\d)|valor total|valor da fatura|pagamento m[ií]nimo|limite (?:de cr[eé]dito|dispon|total|utiliz)|parcelamento da fatura)/iu
 const MAX_NAME = 120
 const round2 = (n: number) => Math.round(n * 100) / 100
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -285,7 +291,7 @@ export function parseCsv(table: CsvTable, map: CsvMapping, today: string): Parse
     const cell = (i?: number) => (i === undefined ? '' : (r[i] ?? ''))
     const name = clean(cell(map.name)) || clean(cell(map.hint))
     // Linhas de saldo e totais não são lançamentos
-    if (/^(saldo|total)\b/i.test(name) || /^(saldo|total)\b/i.test(cell(map.date))) continue
+    if (SUMMARY_LINE.test(name) || /^(saldo|total)\b/i.test(cell(map.date))) continue
     const date = parseDate(cell(map.date), order, today)
     let amount = parseAmount(cell(map.amount))
     if (map.credit !== undefined) {
@@ -321,6 +327,8 @@ export interface FileItem extends InvoiceItem {
   ownTransfer?: boolean
   /** Crédito na fatura que pode ser estorno ou pagamento: a pessoa confere */
   unsureCredit?: boolean
+  /** Na fatura, com sinal de compra mas nome de pagamento ("PAGAMENTO EFETUADO 900,00"): a pessoa confere */
+  unsurePayment?: boolean
   /** Nome como está no banco (sem documento e conta), quando o Okiva limpou alguma coisa */
   bankName?: string
 }
@@ -388,7 +396,9 @@ export function toFileItems(file: ParsedFile, target: ImportTarget, today: strin
   // Na fatura, uns bancos usam compra positiva e outros negativa: vale o sinal da maioria
   const voters = file.lines.filter((l) => !CARD_PAYMENT.test(l.name))
   const negative = voters.filter((l) => l.amount < 0).length
-  const buySign = negative * 2 === voters.length ? (file.source ? -1 : 1) : negative * 2 > voters.length ? -1 : 1
+  // Empate: o estorno diz o sinal (estorno negativo → compra positiva); sem estorno, OFX usa compra negativa
+  const refundSign = Math.sign(voters.find((l) => REFUND.test(l.name))?.amount ?? 0)
+  const buySign = negative * 2 === voters.length ? (refundSign ? -refundSign : file.source ? -1 : 1) : negative * 2 > voters.length ? -1 : 1
 
   const newest = file.lines.reduce((max, l) => (l.date > max ? l.date : max), '')
   const end = newest > today ? today : newest
@@ -416,6 +426,7 @@ export function toFileItems(file: ParsedFile, target: ImportTarget, today: strin
       }
       const read = l.installment ? { name, installment: l.installment } : detectInstallment(name)
       const item: FileItem = { name: read?.name ?? name, category: null, amount, date, fileDate: l.date, subscription: SUBSCRIPTION.test(name), externalId, kind: 'expense', bankName: bankNameOf(cleaned.about, read?.name ?? name) }
+      if (CARD_PAYMENT.test(name) && !REFUND.test(name)) item.unsurePayment = true
       if (read) {
         item.installment = read.installment
         item.date = installmentDate(date, read.installment.number, end)

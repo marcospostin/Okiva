@@ -95,8 +95,10 @@ export default function Invoice() {
    * Último dia em que a pessoa informou o valor. Cartão: cadastro, conferência ou importação antiga (que trocava o total).
    * Conta: cadastro (o saldo inicial) ou conferência com o banco.
    */
+  const cardBase = (c: { id: string; startedOn?: string | null; reconciledOn?: string | null }) =>
+    [c.startedOn ?? '', c.reconciledOn ?? '', ...state.invoices.filter((i) => i.cardId === c.id && i.previousInvoice !== null).map((i) => i.importedAt)].sort().pop()!
   const base = card
-    ? [card.startedOn ?? '', card.reconciledOn ?? '', ...state.invoices.filter((i) => i.cardId === card.id && i.previousInvoice !== null).map((i) => i.importedAt)].sort().pop()!
+    ? cardBase(card)
     : account
       ? [account.startedOn ?? '', account.reconciledOn ?? ''].sort().pop()!
       : ''
@@ -188,7 +190,7 @@ export default function Invoice() {
     const r = r0.statement ? { ...r0, items: r0.items.map((it) => (isOwnName(it.name, state.user?.name) ? { ...it, ownTransfer: true } : it)) } : r0
     const matches = matchItems(r.items, state.transactions, { cardId: cardId || undefined, accountId: accountId || undefined })
     const guess = categoryGuesser(state)
-    setSelected(new Set(r.items.flatMap((it, i) => (matches[i].status === 'new' && !it.ownTransfer && !it.unsureCredit ? [i] : []))))
+    setSelected(new Set(r.items.flatMap((it, i) => (matches[i].status === 'new' && !it.ownTransfer && !it.unsureCredit && !it.unsurePayment ? [i] : []))))
     // Com valor inicial ou conferência, o normal é já estar lá; com zero, só a pessoa sabe
     setCounted(
       card ? (card.openingInvoice > 0 || base > (card.startedOn ?? '') ? true : null) : account && (account.startingBalance !== 0 || base > (account.startedOn ?? '')) ? true : null,
@@ -308,7 +310,17 @@ export default function Invoice() {
       return { kind: 'expense', name: nameOf(i), category: k === 'invoice_payment' ? 'outros' : categoryOf(i), amount: it.amount, date: it.date, method: { type: 'pix' }, accountId, source: 'fatura', externalId: idOf(i) }
     })
     // De antes do cadastro ou da conferência e a pessoa disse que já estavam no saldo: não somam de novo
-    const items = built.map((t, n) => ({ ...t, bankName: bankNameOf(chosen[n].i), ...(counted === true && isBefore(chosen[n].it) ? { alreadyInBalance: true } : {}) }))
+    const items = built.map((t, n) => {
+      // Pagamento de fatura de antes do cadastro (ou conferência) do cartão pago: o valor informado da fatura já o descontou
+      const paid = t.kind === 'invoice_payment' && t.method.type === 'card' ? state.cards.find((c) => t.method.type === 'card' && c.id === t.method.cardId) : undefined
+      const paidBase = paid ? cardBase(paid) : ''
+      return {
+        ...t,
+        bankName: bankNameOf(chosen[n].i),
+        ...(counted === true && isBefore(chosen[n].it) ? { alreadyInBalance: true } : {}),
+        ...(paidBase && t.date <= paidBase ? { alreadyInInvoice: true } : {}),
+      }
+    })
     const toSort = items.filter((t) => t.kind === 'expense' && t.category === null).length
     const outflow = Math.round(items.filter((t) => t.kind !== 'income' && !(t.kind === 'transfer' && t.transferAccountId === accountId)).reduce((s, t) => s + t.amount, 0) * 100) / 100
     let rules = 0
@@ -500,7 +512,7 @@ export default function Invoice() {
     const g: Record<Group, number[]> = { need: [], new: [], have: [] }
     found?.items.forEach((it, i) => {
       const status = found.matches[i].status
-      g[status === 'imported' ? 'have' : status === 'similar' || it.ownTransfer || it.unsureCredit || autoCategory(i) === null ? 'need' : 'new'].push(i)
+      g[status === 'imported' ? 'have' : status === 'similar' || it.ownTransfer || it.unsureCredit || it.unsurePayment || autoCategory(i) === null ? 'need' : 'new'].push(i)
     })
     return g
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -803,6 +815,8 @@ export default function Invoice() {
                             ? 'Parece dinheiro entre suas contas, que não é gasto nem receita. Se for, escolha “Entre minhas contas”.'
                             : it.unsureCredit
                               ? 'Crédito na fatura: marque só se for estorno. Pagamento entra pelo extrato ou em “Pagar fatura”.'
+                            : it.unsurePayment
+                              ? 'Parece pagamento da fatura, que não é compra: marque só se for uma compra. Pagamento entra pelo extrato ou em “Pagar fatura”.'
                             : k === 'expense' && found.guesses[idx].certainty === 'mixed' && category === null
                               ? 'Vende de tudo ou já teve mais de uma categoria: você escolhe.'
                               : null

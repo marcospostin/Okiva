@@ -137,4 +137,36 @@ describe('PDF: linhas em lançamentos', () => {
     expect(r.items[2].installment).toEqual({ number: 2, total: 5 })
     expect(r.total).toBe(134.19)
   })
+
+  it('extrato com colunas Débito, Crédito e Saldo: usa o valor, não o saldo', () => {
+    const p = parsePdfText(['Extrato de conta corrente', 'Data  Histórico  Débito  Crédito  Saldo', '02/12/2026  Mercado X  -50,00  950,00', '03/12/2026  Salário ACME  3.000,00  3.950,00'], T)
+    expect(p.lines.map((l) => [l.name, l.amount])).toEqual([
+      ['Mercado X', -50],
+      ['Salário ACME', 3000],
+    ])
+  })
+
+  it('extrato com colunas Débito e Crédito sem sinal: recusa em vez de adivinhar', () => {
+    expect(() => parsePdfText(['Extrato', 'Data  Histórico  Débito  Crédito  Saldos', '02/12/2026  Mercado X  50,00  950,00', '03/12/2026  Salário ACME  3.000,00  3.950,00'], T)).toThrow(/entrada e o que é saída/)
+  })
+
+  it('lojas com nome de resumo (TotalPass, Limite Fitness) entram; resumo do banco não', () => {
+    const p = parsePdfText(['Fatura do cartão', 'Data de vencimento: 15/12/2026', '05/11  TOTALPASS  99,90', '06/11  Limite Fitness  80,00', '07/11  Total Express  12,00', '08/11  Total da fatura  191,90', 'Limite disponível  R$ 2.000,00'], T)
+    expect(p.lines.map((l) => l.name)).toEqual(['TOTALPASS', 'Limite Fitness', 'Total Express'])
+  })
+
+  it('fatura com uma compra e um estorno do mesmo valor não troca os dois', () => {
+    const p = parsePdfText(['Fatura do cartão', 'Data de vencimento: 15/12/2026', '05/11  LOJA ABC  100,00', '08/11  ESTORNO LOJA ABC  -100,00'], T)
+    const r = toFileItems(p, 'card', T)
+    expect(r.items.map((i) => [i.name, i.kind])).toEqual([
+      ['LOJA ABC', 'expense'],
+      ['ESTORNO LOJA ABC', 'refund'],
+    ])
+  })
+
+  it('pagamento sem sinal na fatura fica para a pessoa conferir', () => {
+    const p = parsePdfText(['Fatura do cartão', 'Data de vencimento: 15/12/2026', '01/11  PAGAMENTO EFETUADO  900,00', '03/11  LOJA  100,00', '04/11  LOJA 2  50,00'], T)
+    const r = toFileItems(p, 'card', T)
+    expect(r.items.filter((i) => i.unsurePayment).map((i) => i.name)).toEqual(['PAGAMENTO EFETUADO'])
+  })
 })
